@@ -27,7 +27,7 @@ window.GeminiClient = (() => {
   const OPENROUTER_LITE_MODEL = "google/gemini-3.5-flash";
 
   const SLIDES_PER_BATCH = 10;
-  const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB chunks: faster progress & resilient on mobile networks // 8 MB resumable upload chunk (Google spec multiple)
+  const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB: Google rejects any non-final chunk that is not a multiple of 8388608
   const BACKGROUND_THRESHOLD_SEC = 300;       // > 5 min -> background: true + polling
   const BACKGROUND_THRESHOLD_BYTES = 8 * 1024 * 1024;
 
@@ -349,6 +349,39 @@ Return ONLY valid JSON:
   }
 
   /**
+   * Ask the Files API how many bytes it actually committed. Returns null when the
+   * answer cannot be read, so callers can fall back to a plain retry.
+   */
+  async function queryUploadOffset(uploadUrl, signal) {
+    try {
+      const res = await fetch(uploadUrl, {
+        method: "POST",
+        signal,
+        headers: { "X-Goog-Upload-Command": "query", "Content-Length": "0" }
+      });
+      const received = res.headers.get("X-Goog-Upload-Size-Received");
+      if (res.status === 200) {
+        let json = null;
+        try { json = await res.json(); } catch (_) {}
+        return { size: Number(received) || 0, finalized: true, json };
+      }
+      if (received !== null && received !== undefined && received !== "") {
+        return { size: Number(received), finalized: false, json: null };
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** Non-final chunks must start on a chunk boundary; round a resumed offset down to one. */
+  function alignToChunk(offset) {
+    if (!Number.isFinite(offset) || offset <= 0) return 0;
+    const rem = offset % UPLOAD_CHUNK_BYTES;
+    return rem === 0 ? offset : offset - rem;
+  }
+
+  /**
    * True 8 MB Chunked Resumable Upload to Gemini Files API (supports up to 2 GB / 8 hours).
    */
   async function uploadToGeminiFiles(blob, mimeType, displayName, apiKey, signal, onUploadProgress) {
@@ -378,6 +411,9 @@ Return ONLY valid JSON:
 
     let offset = 0;
     let finalRes = null;
+    let finalJson = null;
+    let resumes = 0;
+    const MAX_RESUMES = 8;
     while (offset < blob.size) {
       const end = Math.min(blob.size, offset + UPLOAD_CHUNK_BYTES);
       const isLast = end >= blob.size;
@@ -432,7 +468,25 @@ Return ONLY valid JSON:
           }
         }
       }
-      if (chunkErr) throw chunkErr;
+      if (chunkErr) {
+        // Ask Google where it actually stopped, then continue from there. Never restart from zero.
+        const q = await queryUploadOffset(uploadUrl, signal);
+        if (q && q.finalized) {
+          finalJson = (q.json && (q.json.file || q.json)) || null;
+          if (finalJson && finalJson.uri) break;
+        }
+        if (q && Number.isFinite(q.size) && q.size >= 0) {
+          resumes++;
+          if (resumes > MAX_RESUMES) {
+            throw new Error(`الرفع فشل بعد ${MAX_RESUMES} محاولات استئناف. آخر خطأ: ${chunkErr.message}`);
+          }
+          offset = alignToChunk(q.size);
+          if (onUploadProgress) onUploadProgress(offset, blob.size, 0);
+          await sleep(800, signal);
+          continue;
+        }
+        throw chunkErr;
+      }
 
       const chunkSec = Math.max(0.05, (Date.now() - chunkStartMs) / 1000);
       const speedBps = (end - offset) / chunkSec;
@@ -441,9 +495,12 @@ Return ONLY valid JSON:
       if (isLast) finalRes = chunkRes;
     }
 
-    if (!finalRes) throw new Error("لم تكتمل عملية رفع الملف الصوتي.");
-    const data = await finalRes.json();
-    let fileObj = data.file || data;
+    let fileObj = finalJson;
+    if (!fileObj) {
+      if (!finalRes) throw new Error("لم تكتمل عملية رفع الملف الصوتي.");
+      const data = await finalRes.json();
+      fileObj = data.file || data;
+    }
 
     // Poll until ACTIVE (cap ~8 minutes for 100+ MB files)
     const POLL_INTERVAL_MS = 3000;
