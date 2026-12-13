@@ -27,7 +27,7 @@ window.GeminiClient = (() => {
   const OPENROUTER_LITE_MODEL = "google/gemini-3.5-flash";
 
   const SLIDES_PER_BATCH = 10;
-  const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB: Google rejects any non-final chunk that is not a multiple of 8388608
+  const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024; // Google Files API requires exact 8 MiB (8,388,608 B) granularity // 4 MB chunks: faster progress & resilient on mobile networks // 8 MB resumable upload chunk (Google spec multiple)
   const BACKGROUND_THRESHOLD_SEC = 300;       // > 5 min -> background: true + polling
   const BACKGROUND_THRESHOLD_BYTES = 8 * 1024 * 1024;
 
@@ -190,7 +190,7 @@ Return ONLY valid JSON:
    * and groups words into clean ~25-second timestamped paragraphs.
    * Falls back to plain text from `steps[].content[].text` if no word_info exists.
    */
-  function parseTranscribeInteractionResponse(interaction, paragraphIntervalSec = 25) {
+  function parseTranscribeInteractionResponse(interaction, paragraphIntervalSec = 25, timeOffsetSec = 0) {
     const words = [];
     const textChunks = [];
 
@@ -234,7 +234,7 @@ Return ONLY valid JSON:
       let buf = [];
       for (const w of timedWords) {
         if (buf.length && w.startSec - currentStart >= paragraphIntervalSec) {
-          paragraphs.push(`[${formatTimestamp(currentStart)}] ${buf.join(" ").replace(/\s+([.,،؛:!?؟])/g, "$1")}`);
+          paragraphs.push(`[${formatTimestamp(currentStart + timeOffsetSec)}] ${buf.join(" ").replace(/\s+([.,،؛:!?؟])/g, "$1")}`);
           currentStart = w.startSec;
           buf = [w.text.trim()];
         } else {
@@ -242,7 +242,7 @@ Return ONLY valid JSON:
         }
       }
       if (buf.length) {
-        paragraphs.push(`[${formatTimestamp(currentStart)}] ${buf.join(" ").replace(/\s+([.,،؛:!?؟])/g, "$1")}`);
+        paragraphs.push(`[${formatTimestamp(currentStart + timeOffsetSec)}] ${buf.join(" ").replace(/\s+([.,،؛:!?؟])/g, "$1")}`);
       }
       return {
         transcript: paragraphs.join("\n\n"),
@@ -375,9 +375,10 @@ Return ONLY valid JSON:
   }
 
   /** Non-final chunks must start on a chunk boundary; round a resumed offset down to one. */
-  function alignToChunk(offset) {
+  function alignToChunk(offset, chunkSize) {
     if (!Number.isFinite(offset) || offset <= 0) return 0;
-    const rem = offset % UPLOAD_CHUNK_BYTES;
+    const size = chunkSize || UPLOAD_CHUNK_BYTES;
+    const rem = offset % size;
     return rem === 0 ? offset : offset - rem;
   }
 
@@ -409,13 +410,17 @@ Return ONLY valid JSON:
     const uploadUrl = initRes.headers.get("X-Goog-Upload-URL");
     if (!uploadUrl) throw new Error("لم يتم استلام رابط الرفع من Gemini Files API.");
 
+    const granHeader = Number(initRes.headers.get("X-Goog-Upload-Chunk-Granularity") || 0);
+    const granularity = (Number.isFinite(granHeader) && granHeader > 0) ? granHeader : UPLOAD_CHUNK_BYTES;
+    const chunkSize = Math.max(granularity, Math.ceil(UPLOAD_CHUNK_BYTES / granularity) * granularity);
+
     let offset = 0;
     let finalRes = null;
     let finalJson = null;
     let resumes = 0;
     const MAX_RESUMES = 8;
     while (offset < blob.size) {
-      const end = Math.min(blob.size, offset + UPLOAD_CHUNK_BYTES);
+      const end = Math.min(blob.size, offset + chunkSize);
       const isLast = end >= blob.size;
       const slice = blob.slice(offset, end);
       const command = isLast ? "upload, finalize" : "upload";
@@ -430,7 +435,7 @@ Return ONLY valid JSON:
           if (signal.aborted) throw new DOMException("Aborted", "AbortError");
           signal.addEventListener("abort", onParentAbort, { once: true });
         }
-        const chunkTimer = setTimeout(() => chunkCtrl.abort(), 60000); // 60s per-chunk stall guard
+        const chunkTimer = setTimeout(() => chunkCtrl.abort(), 90000); // 90s per-chunk stall guard for 8 MiB chunks
         try {
           chunkRes = await fetch(uploadUrl, {
             method: "POST",
@@ -469,7 +474,7 @@ Return ONLY valid JSON:
         }
       }
       if (chunkErr) {
-        // Ask Google where it actually stopped, then continue from there. Never restart from zero.
+        // Ask Google where it actually stopped, then continue from there. Never re-send blind.
         const q = await queryUploadOffset(uploadUrl, signal);
         if (q && q.finalized) {
           finalJson = (q.json && (q.json.file || q.json)) || null;
@@ -480,7 +485,7 @@ Return ONLY valid JSON:
           if (resumes > MAX_RESUMES) {
             throw new Error(`الرفع فشل بعد ${MAX_RESUMES} محاولات استئناف. آخر خطأ: ${chunkErr.message}`);
           }
-          offset = alignToChunk(q.size);
+          offset = alignToChunk(q.size, chunkSize);
           if (onUploadProgress) onUploadProgress(offset, blob.size, 0);
           await sleep(800, signal);
           continue;
@@ -556,7 +561,7 @@ Return ONLY valid JSON:
    * Uses `background: true` + polling for long audio so 2-hour/8-hour recordings never
    * hit browser HTTP timeouts, and extracts exact word-level timestamps!
    */
-  async function runGeminiTranscribeInteraction(uploaded, mimeType, durationSec, customVocab, apiKey, signal, onPoll) {
+  async function runGeminiTranscribeInteraction(uploaded, mimeType, durationSec, customVocab, apiKey, signal, onPoll, timeOffsetSec = 0) {
     const vocabList = String(customVocab || "")
       .split(/[,،\n]+/)
       .map((t) => t.trim())
@@ -661,7 +666,7 @@ Return ONLY valid JSON:
       throw new Error(`فشل تفريغ Gemini Transcribe 1 (${errDetail}).`);
     }
 
-    const parsed = parseTranscribeInteractionResponse(interaction);
+    const parsed = parseTranscribeInteractionResponse(interaction, 25, timeOffsetSec);
     if (!parsed.transcript) {
       throw new Error("رجع التفريغ فارغاً من Gemini Transcribe 1.");
     }
@@ -673,16 +678,20 @@ Return ONLY valid JSON:
    * Priority: Tier 1 (Google Free) -> Tier 2 (Google Paid).
    * Zero chunking, zero 8x audio token duplication, exact word-level timestamps!
    */
-  async function transcribeLectureAudio(audioPack, options, onProgress, signal) {
+  function shiftTranscriptTimestamps(text, offsetSec) {
+    if (!offsetSec || offsetSec <= 0) return text;
+    return String(text || "").replace(/\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]/g, (_, a, b, c) => {
+      const sec = c !== undefined ? Number(a) * 3600 + Number(b) * 60 + Number(c) : Number(a) * 60 + Number(b);
+      return `[${formatTimestamp(sec + offsetSec)}]`;
+    });
+  }
+
+  async function transcribeSingleAudioBlob(blob, mimeType, durationSec, offsetSec, displayName, options, onProgress, signal, tierSlotOffset = 0) {
     const router = options.router || createTierRouter(options.keyConfig);
-    const googleTiers = router.getOrderedTiers(false, 0);
+    const googleTiers = router.getOrderedTiers(false, tierSlotOffset);
     if (!googleTiers.length) {
       throw new Error("يرجى إدخال مفتاح Google Gemini API واحد على الأقل (المجاني أو المدفوع) لتفريغ الصوت.");
     }
-
-    const fileBlob = audioPack.blob;
-    const mimeType = audioPack.mimeType || "audio/mpeg";
-    const durationSec = audioPack.durationSec || null;
     const customVocab = options.customVocab || "";
     const fusionModel = options.fusionModel || FLASH_MODEL;
 
@@ -691,12 +700,12 @@ Return ONLY valid JSON:
       let uploaded = null;
       try {
         if (onProgress) {
-          onProgress({ phase: "upload", tierLabel: tier.label, uploadPct: 0, uploadedBytes: 0, totalBytes: fileBlob.size });
+          onProgress({ phase: "upload", tierLabel: tier.label, uploadPct: 0, uploadedBytes: 0, totalBytes: blob.size, speedBps: 0 });
         }
         uploaded = await uploadToGeminiFiles(
-          fileBlob,
+          blob,
           mimeType,
-          "mia_lecture_audio",
+          displayName,
           tier.key,
           signal,
           (uploadedBytes, totalBytes, speedBps) => {
@@ -729,7 +738,8 @@ Return ONLY valid JSON:
               if (onProgress) {
                 onProgress({ phase: "transcribe", tierLabel: tier.label, model: TRANSCRIBE_MODEL, elapsedSec });
               }
-            }
+            },
+            offsetSec
           );
           router.recordSuccess(tier);
           return {
@@ -742,12 +752,10 @@ Return ONLY valid JSON:
           };
         } catch (transcribeErr) {
           if (isAbortError(transcribeErr, signal)) throw transcribeErr;
-          // If quota/auth error on this key, fail over to next Google key BEFORE falling back to Flash!
           if (transcribeErr.status === 429 || transcribeErr.status === 401 || transcribeErr.status === 403 || transcribeErr.status === 402) {
             router.markCooldown(tier, transcribeErr.status === 429 ? 45000 : 600000);
             throw transcribeErr;
           }
-          // Otherwise (e.g. Transcribe 1 temporarily unavailable on this endpoint), fallback to Gemini 3.8 Flash
           console.warn("Gemini Transcribe 1 unavailable, falling back to Flash:", transcribeErr);
           if (onProgress) {
             onProgress({ phase: "transcribe", tierLabel: tier.label, model: fusionModel, elapsedSec: 0, fellBackToFlash: true });
@@ -760,7 +768,7 @@ Return ONLY valid JSON:
                 role: "user",
                 parts: [
                   { fileData: { mimeType: uploaded.mimeType || mimeType, fileUri: uploaded.uri } },
-                  { text: `Transcribe this entire medical lecture accurately with [MM:SS] timestamps.${vocabLine}` }
+                  { text: `Transcribe this entire medical lecture segment accurately with [MM:SS] timestamps.${vocabLine}` }
                 ]
               }
             ],
@@ -773,7 +781,7 @@ Return ONLY valid JSON:
           const rawText = await callGoogleGenerateContent(tier.key, fusionModel, flashPayload, signal);
           router.recordSuccess(tier);
           return {
-            transcript: rawText,
+            transcript: shiftTranscriptTimestamps(rawText, offsetSec),
             wordCount: rawText.split(/\s+/).length,
             hasWordTimestamps: false,
             usedModel: fusionModel,
@@ -794,6 +802,142 @@ Return ONLY valid JSON:
       }
     }
     throw lastError || new Error("فشل تفريغ الصوت على جميع مفاتيح جوجل المتاحة.");
+  }
+
+  /**
+   * Transcribe audio via `gemini-transcribe-1`:
+   * - If audioPack.parts has multiple ~16 MB parts (Zero-RAM split), uploads & transcribes
+   *   2–3 parts IN PARALLEL across Google Free + Paid keys with exact timestamp offsets!
+   * - Otherwise uploads once in 8 MiB chunks and transcribes in a single request.
+   */
+  /**
+   * Parts are cut with a ~3s overlap, so the same words appear at the start of the next
+   * part. Drop that duplication when it is an exact run of 6+ words; otherwise keep the
+   * text untouched (never guess).
+   */
+  function joinPartsTrimmingOverlap(parts, minRun) {
+    const need = minRun || 6;
+    const norm = (w) => String(w).replace(/[.,،؛:!?؟"'«»()\[\]]/g, "").toLowerCase();
+    let out = "";
+    let prevTail = [];
+    for (const raw of parts) {
+      const text = String(raw || "").trim();
+      if (!text) continue;
+      const words = text.split(/\s+/);
+      let drop = 0;
+      if (prevTail.length) {
+        const head = words.slice(0, Math.min(40, words.length)).map(norm);
+        const tail = prevTail.map(norm);
+        for (let n = Math.min(tail.length, head.length, 40); n >= need; n--) {
+          let match = true;
+          for (let i = 0; i < n; i++) {
+            if (tail[tail.length - n + i] !== head[i]) { match = false; break; }
+          }
+          if (match) { drop = n; break; }
+        }
+      }
+      const kept = drop ? words.slice(drop) : words;
+      out = out ? out + "\n\n" + kept.join(" ") : kept.join(" ");
+      prevTail = kept.slice(-40);
+    }
+    return out;
+  }
+
+  async function transcribeLectureAudio(audioPack, options, onProgress, signal) {
+    const router = options.router || createTierRouter(options.keyConfig);
+    const googleTiers = router.getOrderedTiers(false, 0);
+    if (!googleTiers.length) {
+      throw new Error("يرجى إدخال مفتاح Google Gemini API واحد على الأقل (المجاني أو المدفوع) لتفريغ الصوت.");
+    }
+
+    const parts = Array.isArray(audioPack.parts) && audioPack.parts.length > 1 ? audioPack.parts : null;
+    if (!parts) {
+      return await transcribeSingleAudioBlob(
+        audioPack.blob,
+        audioPack.mimeType || "audio/mpeg",
+        audioPack.durationSec || null,
+        0,
+        "mia_lecture_audio",
+        options,
+        onProgress,
+        signal,
+        0
+      );
+    }
+
+    // Parallel Multi-Part Upload + Transcription (2–3 concurrent workers across Free + Paid!)
+    const totalParts = parts.length;
+    const results = new Array(totalParts).fill(null);
+    const concurrency = Math.min(3, Math.max(2, googleTiers.length), totalParts);
+    let completedParts = 0;
+    let nextIdx = 0;
+    let anyFlashFallback = false;
+
+    async function worker() {
+      while (nextIdx < totalParts) {
+        const idx = nextIdx++;
+        const part = parts[idx];
+        let lastErr = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const res = await transcribeSingleAudioBlob(
+              part.blob,
+              part.mimeType || audioPack.mimeType || "audio/mpeg",
+              part.durationSec || null,
+              part.offsetSec || 0,
+              `mia_lecture_part_${idx + 1}_of_${totalParts}`,
+              options,
+              (info) => {
+                if (onProgress) {
+                  onProgress({
+                    ...info,
+                    multiPart: true,
+                    partIndex: idx + 1,
+                    totalParts,
+                    completedParts
+                  });
+                }
+              },
+              signal,
+              idx + attempt
+            );
+            results[idx] = res;
+            if (res.fellBackToFlash) anyFlashFallback = true;
+            lastErr = null;
+            break;
+          } catch (err) {
+            if (isAbortError(err, signal)) throw err;
+            lastErr = err;
+            if (attempt === 0) await sleep(2000, signal);
+          }
+        }
+        if (lastErr) throw lastErr;
+        completedParts++;
+        if (onProgress) {
+          onProgress({
+            phase: "part_done",
+            multiPart: true,
+            partIndex: idx + 1,
+            totalParts,
+            completedParts
+          });
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    const partTexts = results.map((r) => (r && r.transcript) || "").filter(Boolean);
+    const combinedTranscript = joinPartsTrimmingOverlap(partTexts);
+    const totalWords = results.reduce((sum, r) => sum + ((r && r.wordCount) || 0), 0);
+    return {
+      transcript: combinedTranscript,
+      wordCount: totalWords,
+      hasWordTimestamps: results.some((r) => r && r.hasWordTimestamps),
+      usedModel: anyFlashFallback ? (options.fusionModel || FLASH_MODEL) : TRANSCRIBE_MODEL,
+      usedTierLabel: googleTiers.map((t) => t.label).join(" + "),
+      fellBackToFlash: anyFlashFallback,
+      partsCount: totalParts
+    };
   }
 
   // ---- Direct Google generateContent (Gemini 3.x, thinkingLevel, clean 400 recovery) ----
