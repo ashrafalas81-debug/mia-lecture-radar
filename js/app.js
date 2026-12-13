@@ -1,5 +1,5 @@
 /**
- * MIA Lecture Fusion v5.1 — Main UI Controller
+ * MIA Lecture Fusion v5.2 — Main UI Controller
  * Default: Verbatim First-Person Organized Study PDF (Audio-Only or Audio + Optional PDF)
  * Optional: Slide Fusion + Exam-Night Radar (PDF + Audio)
  * Engine: Gemini Transcribe 1 + Smart 3-Tier Parallel Router (Free -> Paid -> OpenRouter)
@@ -369,9 +369,15 @@
         $("compressionBadgeText").textContent =
           `⚡ ضغط ذكي تلقائي${durLabel} (${AudioCompressor.formatBytes(file.size)}): هيتصغّر 4–6 أضعاف (MP3 24kbps) قبل الرفع لسرعة صاروخية.`;
         notice.hidden = false;
+      } else if (file.size > AudioCompressor.SPLIT_THRESHOLD_BYTES && AudioCompressor.canZeroRamSplit(file)) {
+        const estParts = Math.max(2, Math.round(file.size / AudioCompressor.TARGET_PART_BYTES));
+        const estPartSize = AudioCompressor.formatBytes(Math.round(file.size / estParts));
+        $("compressionBadgeText").textContent =
+          `✂️ قص ذكي تلقائي${durLabel} (${AudioCompressor.formatBytes(file.size)}): هيتقسّم لـ ${estParts} أجزاء (~${estPartSize}/جزء) بدون سحب رامات للرفع والتفريغ بالتوازي!`;
+        notice.hidden = false;
       } else if (file.size > AudioCompressor.SAFE_DECODE_LIMIT_BYTES || (durationSec && durationSec > AudioCompressor.SAFE_DECODE_MAX_SECONDS)) {
         $("compressionBadgeText").textContent =
-          `⚡ تسجيل طويل${durLabel} (${AudioCompressor.formatBytes(file.size)}): رفع مقسّم سريع 8 MB مع مهلة وإعادة محاولة تلقائية + تفريغ بطلب واحد عبر Gemini Transcribe 1.`;
+          `⚡ تسجيل طويل${durLabel} (${AudioCompressor.formatBytes(file.size)}): رفع مقسّم 8 MB مع مهلة وإعادة محاولة تلقائية + تفريغ بطلب واحد عبر Gemini Transcribe 1.`;
         notice.hidden = false;
       }
     });
@@ -428,7 +434,7 @@
     const isVerbatim = currentResult.mode === "verbatim_notes";
     const payload = isVerbatim
       ? {
-          format: "mia-lecture-fusion-v5.1",
+          format: "mia-lecture-fusion-v5.2",
           mode: "verbatim_notes",
           exportedAt: new Date().toISOString(),
           lecture_title: currentResult.lecture_title || "المحاضرة",
@@ -437,7 +443,7 @@
           mcqs: Array.isArray(currentResult.mcqs) ? currentResult.mcqs : []
         }
       : {
-          format: "mia-lecture-fusion-v5.1",
+          format: "mia-lecture-fusion-v5.2",
           mode: "slide_fusion",
           exportedAt: new Date().toISOString(),
           lecture_title: currentResult.lecture_title || "المحاضرة",
@@ -745,15 +751,9 @@
       $("restoreBanner").hidden = true;
       const notice = $("restoredNotice");
       const verbatimNoticeParts = [];
-      if (resumed) {
-        verbatimNoticeParts.push("♻️ تم الاستكمال من التفريغ المحفوظ من غير إعادة تفريغ. لتشغيل الصوت، اضغط «🔊 ربط ملف الصوت» بالأعلى.");
-      }
-      if (fellBackToFlash) {
-        verbatimNoticeParts.push("ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ تلقائياً عبر Gemini 3.8 Flash بنجاح — من غير توقيتات كلمة بكلمة.");
-      }
-      if (mcqError) {
-        verbatimNoticeParts.push("⚠️ الملخص اتعمل، لكن بنك الأسئلة فشل: " + mcqError);
-      }
+      if (resumed) verbatimNoticeParts.push("♻️ تم الاستكمال من التفريغ المحفوظ من غير إعادة تفريغ. لتشغيل الصوت، اضغط «🔊 ربط ملف الصوت» بالأعلى.");
+      if (fellBackToFlash) verbatimNoticeParts.push("ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ تلقائياً عبر Gemini 3.8 Flash بنجاح — من غير توقيتات كلمة بكلمة.");
+      if (mcqError) verbatimNoticeParts.push("⚠️ الملخص اتعمل، لكن بنك الأسئلة فشل: " + mcqError);
       if (verbatimNoticeParts.length) {
         notice.textContent = verbatimNoticeParts.join("\n");
         notice.hidden = false;
@@ -843,12 +843,8 @@
         imagesOmittedNote()
       );
     }
-    if (fellBackToFlash) {
-      fusionNoticeParts.push("ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ تلقائياً عبر Gemini 3.8 Flash بنجاح — من غير توقيتات كلمة بكلمة.");
-    }
-    if (mcqError) {
-      fusionNoticeParts.push("⚠️ السلايدات اتعملت، لكن بنك الأسئلة فشل: " + mcqError);
-    }
+    if (fellBackToFlash) fusionNoticeParts.push("ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ تلقائياً عبر Gemini 3.8 Flash بنجاح — من غير توقيتات كلمة بكلمة.");
+    if (mcqError) fusionNoticeParts.push("⚠️ السلايدات اتعملت، لكن بنك الأسئلة فشل: " + mcqError);
     if (fusionNoticeParts.length) {
       notice.textContent = fusionNoticeParts.join("\n");
       notice.hidden = false;
@@ -922,9 +918,10 @@
       // Step 2: Fast Audio Preparation
       setStepState("compress", "active");
       setProgress(20, "جاري تجهيز الصوت للرفع السريع...");
+      const enableSplit = $("splitLargeAudioCheck").checked;
       const audioPack = await AudioCompressor.prepareAudio(audioFile, (pct, msg) => {
         setProgress(20 + (pct / 100) * 10, msg);
-      }, signal);
+      }, signal, { enableSplit });
       throwIfAborted(signal);
       setStepState("compress", "done");
 
@@ -933,7 +930,7 @@
         mode === "verbatim_notes"
           ? (slidesData ? `📝 تفريغ منظّم + قاموس من ${slidesData.totalSlides} صفحة` : "📝 تفريغ منظّم (صوت فقط)")
           : `📄 ${slidesData.totalSlides} سلايد${slidesData.visionSlides ? ` (${slidesData.visionSlides} Vision)` : ""}`,
-        `🎙️ ${AudioCompressor.formatBytes(audioPack.processedSize)}${audioPack.durationSec ? ` (${AudioCompressor.formatTime(audioPack.durationSec)})` : ""}`,
+        `🎙️ ${AudioCompressor.formatBytes(audioPack.processedSize)}${audioPack.durationSec ? ` (${AudioCompressor.formatTime(audioPack.durationSec)})` : ""}${audioPack.parts ? ` · ✂️ ${audioPack.parts.length} أجزاء بالتوازي` : ""}`,
         `🔑 ${tierNames}`
       ];
       $("procStats").textContent = statsParts.join(" · ");
@@ -953,6 +950,22 @@
           customVocab: combinedVocab
         },
         (info) => {
+          if (info.multiPart) {
+            const done = info.completedParts || 0;
+            const tot = info.totalParts || 1;
+            const basePct = 32 + (done / tot) * 32;
+            if (info.phase === "part_done") {
+              setProgress(32 + (done / tot) * 32, `✂️ اكتمل تفريغ ${done} من ${tot} أجزاء بالتوازي...`);
+            } else if (info.phase === "upload") {
+              const pct = info.uploadPct || 0;
+              const spdStr = info.speedBps > 0 ? ` · ${(info.speedBps / (1024 * 1024)).toFixed(1)} MB/s` : "";
+              setProgress(Math.min(63, basePct + (pct / 100) * (16 / tot)), `✂️ ${done}/${tot} مكتمل · رفع جزء ${info.partIndex} (${info.tierLabel}): ${pct}%${spdStr}...`);
+            } else if (info.phase === "transcribe") {
+              const sec = info.elapsedSec || 0;
+              setProgress(Math.min(63, basePct + (18 / tot)), `✂️ ${done}/${tot} مكتمل · تفريغ جزء ${info.partIndex} [${info.tierLabel}]${sec ? ` — ${sec}ث` : ""}...`);
+            }
+            return;
+          }
           if (info.phase === "upload") {
             const pct = info.uploadPct || 0;
             const upStr = `${AudioCompressor.formatBytes(info.uploadedBytes || 0)} / ${AudioCompressor.formatBytes(info.totalBytes || 0)}`;
@@ -1073,7 +1086,7 @@
     return Number.isFinite(n) ? n : fallback;
   }
 
-  // ---- v5.1 Verbatim Organized Study Document Renderer (Exact Clean PDF Match) ----
+  // ---- v5.2 Verbatim Organized Study Document Renderer (Exact Clean PDF Match) ----
   function renderVerbatimResults(data, hasRealAudio) {
     document.body.classList.add("mode-verbatim");
     document.body.classList.remove("print-include-orig");
@@ -1306,8 +1319,8 @@
   function renderMcqs(mcqs, mcqError) {
     mcqState = { answered: 0, correct: 0 };
     $("mcqScore").textContent = mcqs.length ? `0 / ${mcqs.length}` : (mcqError ? "فشل" : "0 / 0");
-    $("mcqScore").style.background = mcqError && !mcqs.length ? "#FEF2F2" : "";
-    $("mcqScore").style.color = mcqError && !mcqs.length ? "#991B1B" : "";
+    $("mcqScore").style.background = (mcqError && !mcqs.length) ? "#FEF2F2" : "";
+    $("mcqScore").style.color = (mcqError && !mcqs.length) ? "#991B1B" : "";
     if (!mcqs.length && mcqError) {
       $("mcqList").innerHTML = `<div class="empty-state">⚠️ بنك الأسئلة مااتعملش: ${escapeHtml(mcqError)}</div>`;
       return;
