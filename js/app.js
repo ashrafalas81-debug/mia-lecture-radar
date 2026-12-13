@@ -589,11 +589,12 @@
     setStepState("mcqs", "active");
     setProgress(90, "جاري توليد بنك أسئلة ليلة الامتحان (High-Yield MCQs)...");
     let mcqResult = { summary_line: "", mcqs: [] };
+    let mcqError = "";
     try {
       mcqResult = await GeminiClient.generateMcqs(slidesData.fileName, mergedSlides, { router, fusionModel }, signal);
     } catch (mcqErr) {
       if (mcqErr && mcqErr.name === "AbortError") throw mcqErr;
-      console.warn("MCQ step warning:", mcqErr);
+      mcqError = (mcqErr && mcqErr.message) || "خطأ غير معروف";
     }
     throwIfAborted(signal);
     setStepState("mcqs", "done");
@@ -605,6 +606,7 @@
       slides: mergedSlides,
       missingSlides,
       mcqs: Array.isArray(mcqResult.mcqs) ? mcqResult.mcqs : [],
+      mcqError,
       fellBackToFlash,
       tierStats: { ...router.stats }
     };
@@ -622,15 +624,22 @@
     throwIfAborted(signal);
     $("restoreBanner").hidden = true;
     const notice = $("restoredNotice");
+    const noticeParts = [];
     if (resumed) {
-      notice.textContent =
+      noticeParts.push(
         "♻️ تم الاستكمال من التفريغ المحفوظ من غير إعادة تفريغ. لتشغيل الصوت، اضغط «🔊 ربط ملف الصوت» بالأعلى." +
         imagesOmittedNote() +
-        " لبدء محاضرة جديدة وحذف المحفوظ اضغط «محاضرة جديدة».";
-      notice.hidden = false;
-    } else if (fellBackToFlash) {
-      notice.textContent =
-        "ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ تلقائياً عبر Gemini 3.8 Flash بنجاح.";
+        " لبدء محاضرة جديدة وحذف المحفوظ اضغط «محاضرة جديدة»."
+      );
+    }
+    if (fellBackToFlash) {
+      noticeParts.push("ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ تلقائياً عبر Gemini 3.8 Flash بنجاح — من غير توقيتات كلمة بكلمة.");
+    }
+    if (mcqError) {
+      noticeParts.push("⚠️ السلايدات اتعملت، لكن بنك الأسئلة فشل: " + mcqError);
+    }
+    if (noticeParts.length) {
+      notice.textContent = noticeParts.join("\n");
       notice.hidden = false;
     } else {
       notice.hidden = true;
@@ -826,7 +835,8 @@
     $("resMeta").textContent =
       `${slides.length} سلايد · ${redSlides.length} سلايد على رادار التريكات · ${(data.mcqs || []).length} سؤال امتحان` +
       formatTierStats(data.tierStats) +
-      (missing.length ? ` · ⚠️ تعذر دمج السلايدات: ${missing.join("، ")}` : "");
+      (missing.length ? ` · ⚠️ تعذر دمج السلايدات: ${missing.join("، ")}` : "") +
+      (data.mcqError ? " · ⚠️ بنك الأسئلة فشل" : "");
 
     const radarSummary = $("radarSummary");
     const radarChips = $("radarChips");
