@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MIA Lecture Fusion v5.2 — تفريغ المحاضرة المنظّم + رادار التريكات</title>
+  <title>MIA Lecture Fusion v5.4 — تفريغ المحاضرة المنظّم + رادار التريكات</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -18,7 +18,7 @@
     <div class="topbar-inner">
       <div class="brand" id="brandHome" role="button" tabindex="0">
         <span class="brand-dot"></span>
-        <span class="brand-name">MIA <strong>Lecture Fusion</strong> <span class="ver-tag">v5.2</span></span>
+        <span class="brand-name">MIA <strong>Lecture Fusion</strong> <span class="ver-tag">v5.4</span></span>
       </div>
 
       <div class="topbar-actions">
@@ -39,7 +39,7 @@
         <p>ارفع <strong>ريكورد المحاضرة فقط</strong> (أو مع السلايدات اختيارياً) لتحصل على <strong>PDF مذاكرة منظّم على لسان الدكتور بالكلمة</strong> وبأقصى سرعة عبر <code>Gemini Transcribe 1</code> + <strong>توازي 3 مفاتيح</strong>.</p>
       </div>
 
-      <!-- Mode Selector (v5.2) -->
+      <!-- Mode Selector (v5.4) -->
       <div class="mode-grid" role="radiogroup" aria-label="اختر وضع الإخراج">
         <button type="button" class="mode-card active" id="modeVerbatimBtn" data-mode="verbatim_notes" aria-pressed="true">
           <div class="mode-card-title">
@@ -93,6 +93,9 @@
 
       <div class="upload-meta-row" id="compressionNotice" hidden>
         <span class="meta-badge" id="compressionBadgeText"></span>
+      </div>
+      <div class="upload-meta-row" id="costEstimateNotice" hidden>
+        <span class="meta-badge" id="costEstimateText"></span>
       </div>
 
       <div class="cta-wrap">
@@ -190,7 +193,7 @@
         <div class="radar-chips" id="radarChips"></div>
       </div>
 
-      <!-- Verbatim First-Person Organized Study Document (v5.2 default) -->
+      <!-- Verbatim First-Person Organized Study Document (v5.4 default) -->
       <div id="verbatimFeed" hidden></div>
 
       <!-- Slide Fusion Feed (optional mode) -->
@@ -235,7 +238,7 @@
 
       <div class="modal-body">
         <div class="form-group">
-          <label for="apiKeyFree"><span class="step-badge">1️⃣</span>مفتاح Google Free (الأولوية الأولى — يبدأ به دائماً)</label>
+          <label for="apiKeyFree"><span class="step-badge">1️⃣</span> مفتاح Google Free (الأولوية الأولى — يبدأ به دائماً)</label>
           <div class="input-row">
             <input type="password" id="apiKeyFree" placeholder="AQ.... (مفتاح Google AI Studio المجاني)" autocomplete="off" />
             <button type="button" class="btn-eye" data-target="apiKeyFree">إظهار</button>
@@ -244,7 +247,7 @@
         </div>
 
         <div class="form-group">
-          <label for="apiKeyPaid"><span class="step-badge">2️⃣</span>مفتاح Google Paid (الأولوية الثانية — Failover + سرعة مضاعفة)</label>
+          <label for="apiKeyPaid"><span class="step-badge">2️⃣</span> مفتاح Google Paid (الأولوية الثانية — Failover + سرعة مضاعفة)</label>
           <div class="input-row">
             <input type="password" id="apiKeyPaid" placeholder="AQ.... أو AIza... (اختياري — للتبديل التلقائي والتوازي)" autocomplete="off" />
             <button type="button" class="btn-eye" data-target="apiKeyPaid">إظهار</button>
@@ -253,7 +256,7 @@
         </div>
 
         <div class="form-group">
-          <label for="apiKeyOpenRouter"><span class="step-badge">3️⃣</span>مفتاح OpenRouter (الأولوية الثالثة — للتنسيق والدمج بسرعة فائقة)</label>
+          <label for="apiKeyOpenRouter"><span class="step-badge">3️⃣</span> مفتاح OpenRouter (الأولوية الثالثة — للتنسيق والدمج بسرعة فائقة)</label>
           <div class="input-row">
             <input type="password" id="apiKeyOpenRouter" placeholder="sk-or-v1-... (اختياري — احتياطي وتوازي للتنسيق و Vision)" autocomplete="off" />
             <button type="button" class="btn-eye" data-target="apiKeyOpenRouter">إظهار</button>
@@ -264,8 +267,8 @@
         <div class="form-group">
           <label for="fusionModel">موديل التنسيق والدمج (التفريغ دائماً بـ Gemini Transcribe 1)</label>
           <select id="fusionModel">
-            <option value="gemini-3.8-flash">Gemini 3.8 Flash — الأقوى والأذكى للتنسيق والـ Vision (موصى به)</option>
-            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite — الأسرع والأوفر في التوكنز</option>
+            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite — الأسرع والأوسع في الحد اليومي المجاني (الافتراضي)</option>
+            <option value="gemini-3.8-flash">Gemini 3.8 Flash — الأقوى للسلايدات المصوّرة والرسومات الطبية (Vision)</option>
           </select>
         </div>
 
