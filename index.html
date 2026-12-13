@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MIA Lecture Fusion v5.0 — رادار تريكات المحاضرة</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/style.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js" integrity="sha384-xuasJXVcyv3hZq0eYpelEkBC8l4yufatZXDsKuyCU2rqfhDCb+ftuE/mSfZAteiK" crossorigin="anonymous"></script>
+</head>
+<body>
+
+  <!-- Minimal Clean Topbar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" id="brandHome" role="button" tabindex="0">
+        <span class="brand-dot"></span>
+        <span class="brand-name">MIA <strong>Lecture Fusion</strong> <span class="ver-tag">v5.0</span></span>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="key-pill" id="openSettingsBtn">
+          <span class="status-dot" id="keyStatusDot"></span>
+          <span id="keyStatusText">إعداد المفاتيح (0/3)</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- ==================== STAGE 1: UPLOAD ==================== -->
+    <section id="stageUpload" class="stage">
+      <div class="hero">
+        <h1>منقذ المحاضرة الفايتة</h1>
+        <p>تفريغ بدقة كلمة بكلمة حتى <strong>8 ساعات في طلب واحد</strong> عبر <code>Gemini Transcribe 1</code> + دمج متوازي ذكي عبر <strong>3 مفاتيح</strong> (Google Free → Paid → OpenRouter) لاستخراج <strong>رادار التريكات</strong>.</p>
+      </div>
+
+      <div class="upload-grid">
+        <label class="dropzone" id="pdfDropzone">
+          <input type="file" id="pdfInput" accept="application/pdf,.pdf" />
+          <div class="drop-icon">📄</div>
+          <div class="drop-title">ملف السلايدات (PDF)</div>
+          <div class="drop-sub" id="pdfInfo">يدعم السلايدات النصية والمصوّرة والرسومات الطبية (Vision تلقائي)</div>
+        </label>
+
+        <label class="dropzone" id="audioDropzone">
+          <input type="file" id="audioInput" accept="audio/*,.mp3,.m4a,.wav,.ogg,.webm,.aac,.flac" />
+          <div class="drop-icon">🎙️</div>
+          <div class="drop-title">تسجيل المحاضرة الصوتي</div>
+          <div class="drop-sub" id="audioInfo">MP3 / M4A / WAV / OGG — حتى 8 ساعات و 2 GB بدون سحب رامات</div>
+        </label>
+      </div>
+
+      <div class="upload-meta-row" id="compressionNotice" hidden>
+        <span class="meta-badge" id="compressionBadgeText"></span>
+      </div>
+
+      <div class="cta-wrap">
+        <button type="button" class="btn-primary" id="startBtn" disabled>
+          ابدأ التفريغ واستخراج رادار التريكات
+        </button>
+        <div class="secondary-links">
+          <button type="button" class="btn-link" id="demoBtn">⚡ جرّب بمثال محاضرة حقيقي (بدون مفتاح)</button>
+          <span class="link-sep" aria-hidden="true">·</span>
+          <button type="button" class="btn-link" id="importJsonBtn">📂 فتح محاضرة محفوظة (JSON)</button>
+          <input type="file" id="importJsonInput" accept="application/json,.json" hidden />
+        </div>
+      </div>
+
+      <div class="restore-banner" id="restoreBanner" hidden>
+        <div id="restoreBannerText"></div>
+        <div class="restore-actions">
+          <button type="button" class="btn-primary-sm" id="resumeSavedBtn" hidden>استكمال الدمج من التفريغ المحفوظ</button>
+          <button type="button" class="btn-outline" id="discardSavedBtn">بدء محاضرة جديدة وحذف المحفوظ</button>
+        </div>
+      </div>
+
+      <div class="error-banner" id="uploadError" hidden></div>
+    </section>
+
+    <!-- ==================== STAGE 2: PROCESSING ==================== -->
+    <section id="stageProcessing" class="stage" hidden>
+      <div class="progress-card">
+        <div class="progress-head">
+          <h2 id="procTitle">جاري تجهيز المحاضرة...</h2>
+          <span class="proc-percent" id="procPercent">0%</span>
+        </div>
+
+        <div class="progress-track">
+          <div class="progress-fill" id="procBar"></div>
+        </div>
+
+        <p class="proc-detail" id="procDetail">بدء المعالجة...</p>
+
+        <ul class="step-list" id="stepList">
+          <li data-step="pdf"><span class="step-ic">○</span> استخراج السلايدات + فحص الصور والرسومات الطبية (Vision)</li>
+          <li data-step="compress"><span class="step-ic">○</span> تجهيز الصوت (بدون تحميل الملف الكامل في الرامات)</li>
+          <li data-step="transcribe"><span class="step-ic">○</span> تفريغ الصوت بدقة كلمة بكلمة (Gemini Transcribe 1)</li>
+          <li data-step="fuse"><span class="step-ic">○</span> دمج السلايدات بالتوازي الذكي + رادار التريكات</li>
+          <li data-step="mcqs"><span class="step-ic">○</span> توليد بنك أسئلة ليلة الامتحان (MCQs)</li>
+        </ul>
+
+        <div class="proc-stats" id="procStats" hidden></div>
+
+        <button type="button" class="btn-ghost" id="cancelProcBtn">إلغاء العملية</button>
+      </div>
+    </section>
+
+    <!-- ==================== STAGE 3: RESULTS WORKSPACE ==================== -->
+    <section id="stageResults" class="stage" hidden>
+
+      <div class="results-toolbar">
+        <div class="toolbar-top">
+          <div>
+            <h2 class="lecture-title" id="resTitle">عنوان المحاضرة</h2>
+            <div class="lecture-sub" id="resMeta"></div>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" class="btn-outline" id="reattachAudioBtn" hidden>🔊 ربط ملف الصوت</button>
+            <input type="file" id="reattachAudioInput" accept="audio/*,.mp3,.m4a,.wav,.ogg,.webm,.aac,.flac" hidden />
+            <button type="button" class="btn-outline" id="exportJsonBtn">💾 حفظ JSON</button>
+            <button type="button" class="btn-outline" id="exportPdfBtn">طباعة / PDF</button>
+            <button type="button" class="btn-outline" id="newLectureBtn">محاضرة جديدة</button>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <div class="filter-pills" id="filterPills">
+            <button type="button" class="pill active" data-filter="all">الكل</button>
+            <button type="button" class="pill pill-red" data-filter="red">🔴 رادار التريكات فقط</button>
+            <button type="button" class="pill" data-filter="off_slide">📌 مش في السلايد</button>
+            <button type="button" class="pill" data-filter="explicit_alert">⚡ تنبيه الدكتور</button>
+            <button type="button" class="pill" data-filter="contrast">⚖️ مقارنات</button>
+            <button type="button" class="pill" data-filter="mcqs">📝 بنك الأسئلة</button>
+          </div>
+          <input type="search" id="searchInput" class="search-input" placeholder="ابحث في المحاضرة أو المصطلحات..." />
+        </div>
+      </div>
+
+      <div class="restore-banner" id="restoredNotice" hidden></div>
+
+      <div class="radar-summary" id="radarSummary" hidden>
+        <div class="radar-summary-label">🔴 سلايدات رادار ليلة الامتحان (اضغط للانتقال فوراً):</div>
+        <div class="radar-chips" id="radarChips"></div>
+      </div>
+
+      <div class="slides-feed" id="slidesFeed"></div>
+
+      <div class="mcq-section" id="mcqSection" hidden>
+        <div class="section-header">
+          <h3>📝 بنك أسئلة المحاضرة (High-Yield MCQs)</h3>
+          <span class="mcq-score" id="mcqScore">0 / 0</span>
+        </div>
+        <div id="mcqList" class="mcq-list"></div>
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- Sticky Minimal Audio Player -->
+  <div class="audio-dock" id="audioDock" hidden>
+    <div class="audio-dock-inner">
+      <button type="button" class="play-btn" id="audioPlayBtn" aria-label="تشغيل/إيقاف">▶</button>
+      <div class="audio-timeline">
+        <div class="audio-times">
+          <span id="audioCurrentTime">00:00</span>
+          <span id="audioFileName" class="audio-fname"></span>
+          <span id="audioDuration">00:00</span>
+        </div>
+        <input type="range" id="audioSeek" min="0" max="100" value="0" step="0.1" />
+      </div>
+      <button type="button" class="speed-btn" id="audioSpeedBtn">1x</button>
+      <audio id="audioEl" preload="metadata"></audio>
+    </div>
+  </div>
+
+  <!-- Settings Modal: Smart 3-Tier Priority Router -->
+  <div class="modal-backdrop" id="settingsModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <h3 id="modalTitle">إعدادات التوجيه الذكي (3 مفاتيح)</h3>
+        <button type="button" class="icon-close" id="closeSettingsBtn" aria-label="إغلاق">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="apiKeyFree">1️⃣ مفتاح Google Free (الأولوية الأولى — يبدأ به دائماً)</label>
+          <div class="input-row">
+            <input type="password" id="apiKeyFree" placeholder="AQ.... (مفتاح Google AI Studio المجاني)" autocomplete="off" />
+            <button type="button" class="btn-eye" data-target="apiKeyFree">إظهار</button>
+          </div>
+          <div class="field-status" id="statusKeyFree"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="apiKeyPaid">2️⃣ مفتاح Google Paid (الأولوية الثانية — Failover + سرعة مضاعفة)</label>
+          <div class="input-row">
+            <input type="password" id="apiKeyPaid" placeholder="AQ.... أو AIza... (اختياري — للتبديل التلقائي والتوازي)" autocomplete="off" />
+            <button type="button" class="btn-eye" data-target="apiKeyPaid">إظهار</button>
+          </div>
+          <div class="field-status" id="statusKeyPaid"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="apiKeyOpenRouter">3️⃣ مفتاح OpenRouter (الأولوية الثالثة — للدمج والأسئلة بسرعة فائقة)</label>
+          <div class="input-row">
+            <input type="password" id="apiKeyOpenRouter" placeholder="sk-or-v1-... (اختياري — احتياطي وتوازي للدمج و Vision)" autocomplete="off" />
+            <button type="button" class="btn-eye" data-target="apiKeyOpenRouter">إظهار</button>
+          </div>
+          <div class="field-status" id="statusKeyOpenRouter"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="fusionModel">موديل الدمج وبنك الأسئلة (التفريغ دائماً بـ Gemini Transcribe 1)</label>
+          <select id="fusionModel">
+            <option value="gemini-3.8-flash">Gemini 3.8 Flash — الأقوى والأذكى للدمج والـ Vision (موصى به)</option>
+            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite — الأسرع والأوفر في التوكنز</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="customVocab">مصطلحات طبية مهمة في المحاضرة (حتى 1,000 مصطلح لـ Transcribe 1)</label>
+          <textarea id="customVocab" rows="2" placeholder="مثال: Supraspinatus, Bankart lesion, Hill-Sachs, Glenohumeral"></textarea>
+        </div>
+
+        <div class="modal-note">
+          التوجيه التلقائي: يبدأ بـ <strong>Google Free</strong> ثم ينتقل فوراً لـ <strong>Google Paid</strong> ثم <strong>OpenRouter</strong> عند الضغط أو الـ 429، ويعمل بالتوازي (حتى 3 دفعات معاً). المفاتيح تُحفظ محلياً في متصفحك فقط ولا تُرسل إلا مباشرة لـ Google / OpenRouter.
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button type="button" class="btn-outline" id="testKeysBtn">اختبار الـ 3 مفاتيح</button>
+        <button type="button" class="btn-primary-sm" id="saveSettingsBtn">حفظ وإغلاق</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/storage.js"></script>
+  <script src="js/pdf-parser.js"></script>
+  <script src="js/audio-compressor.js"></script>
+  <script src="js/gemini-client.js"></script>
+  <script src="js/demo-data.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
