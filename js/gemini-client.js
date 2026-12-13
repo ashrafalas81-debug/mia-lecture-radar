@@ -663,7 +663,7 @@ Return ONLY valid JSON:
             generationConfig: {
               temperature: 0.1,
               maxOutputTokens: 65536,
-              thinkingConfig: { thinkingLevel: fusionModel === FLASH_LITE_MODEL ? "MINIMAL" : "LOW" }
+              thinkingConfig: { thinkingLevel: fusionModel === FLASH_LITE_MODEL ? "minimal" : "low" }
             }
           };
           const rawText = await callGoogleGenerateContent(tier.key, fusionModel, flashPayload, signal);
@@ -871,7 +871,7 @@ Return ONLY valid JSON:
             generationConfig: {
               temperature: 0.2,
               maxOutputTokens,
-              thinkingConfig: { thinkingLevel: googleModel === FLASH_LITE_MODEL ? "MINIMAL" : "LOW" }
+              thinkingConfig: { thinkingLevel: googleModel === FLASH_LITE_MODEL ? "minimal" : "low" }
             }
           };
           if (expectJson) {
@@ -988,7 +988,8 @@ Return ONLY valid JSON:
 
   function sliceTranscriptForBatch(fullTranscript, batchSlides, positionIdx, positionTotal) {
     const full = String(fullTranscript || "");
-    if (!full || positionTotal <= 3) return { text: full, fullChars: full.length, sliceChars: full.length };
+    // A single batch already IS the whole deck: there is nothing to slice against.
+    if (!full || positionTotal <= 1) return { text: full, fullChars: full.length, sliceChars: full.length };
 
     const { units, totalDuration } = parseTranscriptUnits(full);
     if (!units.length) return { text: full, fullChars: full.length, sliceChars: full.length };
