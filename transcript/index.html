@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>تفريغ المحاضرة — نص كامل</title>
+  <style>
+    :root { --bg:#F8FAFC; --surface:#fff; --ink:#0F172A; --ink2:#334155; --muted:#64748B; --line:#E2E8F0; --primary:#2563EB; --red:#DC2626; --green:#059669; --soft:#EFF6FF; }
+    * { box-sizing: border-box; }
+    [hidden] { display:none !important; }
+    body { margin:0; background:var(--bg); color:var(--ink); font-family:"IBM Plex Sans Arabic", system-ui, -apple-system, "Segoe UI", sans-serif; font-size:16px; line-height:1.7; padding-bottom:40px; overflow-x:hidden; }
+    header { background:#fff; border-bottom:1px solid var(--line); padding:14px 16px; display:flex; align-items:center; justify-content:space-between; gap:10px; position:sticky; top:0; z-index:5; }
+    header h1 { margin:0; font-size:17px; }
+    header a { color:var(--muted); font-size:13px; text-decoration:none; }
+    main { max-width:820px; margin:0 auto; padding:18px 14px; }
+    .card { background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:14px; }
+    label { display:block; font-size:13.5px; font-weight:700; margin-bottom:6px; }
+    .hint { font-size:12.5px; color:var(--muted); margin-top:6px; }
+    input[type=password], input[type=text] { width:100%; min-width:0; padding:11px 12px; border:1px solid #CBD5E1; border-radius:10px; font-size:14px; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; }
+    .row input { flex:1 1 150px; }
+    button { font:inherit; border-radius:10px; border:0; cursor:pointer; font-weight:700; }
+    .btn { padding:11px 16px; background:var(--primary); color:#fff; font-size:14.5px; flex:0 0 auto; }
+    .btn:disabled { background:#94A3B8; cursor:not-allowed; }
+    .btn-ghost { background:#fff; border:1px solid #CBD5E1; color:var(--ink2); padding:9px 14px; font-size:13.5px; }
+    .drop { border:1.5px dashed #CBD5E1; border-radius:12px; padding:20px 14px; text-align:center; cursor:pointer; position:relative; }
+    .drop.ready { border-style:solid; border-color:var(--green); background:#F7FDFB; }
+    .drop input { position:absolute; inset:0; opacity:0; cursor:pointer; }
+    .drop-title { font-weight:700; }
+    .drop-sub { font-size:13px; color:var(--muted); word-break:break-word; }
+    .bar { height:9px; background:#F1F5F9; border-radius:999px; overflow:hidden; margin:12px 0 8px; }
+    .bar > i { display:block; height:100%; width:0; background:var(--primary); border-radius:999px; transition:width .25s; }
+    .stage { font-size:13.5px; color:var(--ink2); min-height:22px; }
+    .retry { font-size:13px; color:#B45309; font-weight:700; }
+    .err { background:#FEF2F2; border:1px solid #FECACA; color:#991B1B; border-radius:10px; padding:12px 14px; font-size:13.5px; white-space:pre-wrap; word-break:break-word; margin-top:12px; }
+    .ok { background:#ECFDF5; border:1px solid #A7F3D0; color:#065F46; border-radius:10px; padding:10px 14px; font-size:13.5px; margin-bottom:12px; }
+    #out { width:100%; min-height:320px; padding:14px; border:1px solid var(--line); border-radius:12px; font-size:14.5px; line-height:1.9; white-space:pre-wrap; word-break:break-word; background:#fff; }
+    .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+    .meta { font-size:12.5px; color:var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>تفريغ المحاضرة — نص كامل</h1>
+    <a href="../">الأداة الكاملة</a>
+  </header>
+
+  <main>
+    <div class="card">
+      <label for="keyInput">مفتاح Google Gemini</label>
+      <div class="row">
+        <input type="password" id="keyInput" placeholder="AQ.... أو AIza..." autocomplete="off" />
+        <button type="button" class="btn-ghost" id="toggleKey">إظهار</button>
+      </div>
+      <div class="hint">بيتحفظ على الجهاز بس، ومش بيتبعت لأي حد غير جوجل. اعمله من aistudio.google.com/apikey</div>
+    </div>
+
+    <div class="card">
+      <label>ملف المحاضرة الصوتي</label>
+      <div class="drop" id="drop">
+        <input type="file" id="fileInput" accept="audio/*,.mp3,.m4a,.wav,.ogg,.opus,.aac,.flac,.webm,.aiff" />
+        <div class="drop-title">اختار ملف الصوت</div>
+        <div class="drop-sub" id="fileName">mp3 · m4a · wav · ogg · opus · aac · flac · webm — لحد 2 جيجا</div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" id="startBtn" disabled>ابدأ التفريغ</button>
+        <button type="button" class="btn-ghost" id="cancelBtn" hidden>إلغاء</button>
+      </div>
+      <div class="bar"><i id="bar"></i></div>
+      <div class="stage" id="stage">جاهز.</div>
+      <div class="retry" id="retry"></div>
+      <div class="err" id="err" hidden></div>
+    </div>
+
+    <div class="card" id="resultCard" hidden>
+      <div class="ok" id="okLine"></div>
+      <label for="out">النص</label>
+      <textarea id="out" spellcheck="false"></textarea>
+      <div class="actions">
+        <button type="button" class="btn" id="downloadBtn">تنزيل ملف .txt</button>
+        <button type="button" class="btn-ghost" id="copyBtn">نسخ النص</button>
+      </div>
+      <div class="meta" id="meta"></div>
+    </div>
+  </main>
+
+  <script src="app.js"></script>
+  <script>
+  (function () {
+    const $ = (id) => document.getElementById(id);
+    const KEY_STORE = "transcript.geminiKey";
+    let file = null;
+    let running = false;
+    let controller = null;
+    let resultText = "";
+    let resultName = "lecture";
+
+    $("keyInput").value = localStorage.getItem(KEY_STORE) || "";
+    $("keyInput").addEventListener("change", () => {
+      localStorage.setItem(KEY_STORE, $("keyInput").value.trim());
+    });
+    $("toggleKey").addEventListener("click", () => {
+      const i = $("keyInput");
+      i.type = i.type === "password" ? "text" : "password";
+      $("toggleKey").textContent = i.type === "password" ? "إظهار" : "إخفاء";
+    });
+
+    function setBusy(busy) {
+      running = busy;
+      $("startBtn").disabled = busy || !file;
+      $("cancelBtn").hidden = !busy;
+      $("fileInput").disabled = busy;
+    }
+    function showErr(msg) {
+      $("err").hidden = false;
+      $("err").textContent = msg;
+    }
+    function clearErr() { $("err").hidden = true; $("err").textContent = ""; }
+    function setStage(t) { $("stage").textContent = t; }
+    function setBar(pct) { $("bar").style.width = Math.max(0, Math.min(100, pct)) + "%"; }
+
+    $("fileInput").addEventListener("change", (e) => {
+      file = (e.target.files && e.target.files[0]) || null;
+      if (!file) return;
+      $("drop").classList.add("ready");
+      const mb = (file.size / 1048576).toFixed(1);
+      $("fileName").textContent = file.name + " · " + mb + " ميجا";
+      $("startBtn").disabled = running;
+      clearErr();
+      setStage("جاهز للتفريغ.");
+      setBar(0);
+    });
+
+    $("cancelBtn").addEventListener("click", () => {
+      if (controller) controller.abort();
+      setStage("اتلغى.");
+      setBusy(false);
+      setBar(0);
+    });
+
+    $("startBtn").addEventListener("click", async () => {
+      if (running || !file) return;
+      const key = $("keyInput").value.trim();
+      if (key.length < 10) { showErr("حط مفتاح جوجل الأول."); return; }
+      localStorage.setItem(KEY_STORE, key);
+
+      clearErr();
+      $("retry").textContent = "";
+      $("resultCard").hidden = true;
+      setBusy(true);
+      setBar(2);
+      controller = new AbortController();
+      const startedAt = Date.now();
+
+      try {
+        const res = await window.TranscriptApp.transcribe(file, key, {
+          onProgress: (sent, total) => {
+            setBar(5 + (sent / Math.max(1, total)) * 80);
+            setStage("جاري الرفع: " + (sent / 1048576).toFixed(1) + " من " + (total / 1048576).toFixed(1) + " ميجا");
+          },
+          onRetry: (n, max, atMb) => {
+            $("retry").textContent = "انقطاع في الرفع — إعادة المحاولة " + n + " من " + max + " من عند " + atMb + " ميجا";
+          },
+          onStage: (t) => { setStage(t); if (t.indexOf("تفريغ") !== -1) setBar(90); }
+        }, controller.signal);
+
+        resultText = res.text;
+        resultName = (file.name || "lecture").replace(/\.[^.]+$/, "");
+        $("out").value = resultText;
+        $("resultCard").hidden = false;
+        $("okLine").textContent = "خلص. النص " + resultText.split(/\s+/).filter(Boolean).length.toLocaleString("ar-EG") + " كلمة.";
+        $("meta").textContent = "الوقت: " + Math.round((Date.now() - startedAt) / 1000) + " ثانية";
+        setBar(100);
+        setStage("تم.");
+        window.TranscriptApp.deleteFile(res.file && res.file.name, key);
+      } catch (err) {
+        const msg = (err && err.message) || String(err);
+        setStage("وقف.");
+        showErr(msg);
+        setBar(0);
+      } finally {
+        setBusy(false);
+        controller = null;
+      }
+    });
+
+    $("downloadBtn").addEventListener("click", () => {
+      const blob = new Blob([resultText], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = resultName + "-transcript.txt";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    });
+
+    $("copyBtn").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(resultText);
+        $("copyBtn").textContent = "اتنسخ ✓";
+        setTimeout(() => { $("copyBtn").textContent = "نسخ النص"; }, 2000);
+      } catch (_) {
+        $("out").select();
+        document.execCommand("copy");
+      }
+    });
+  })();
+  </script>
+</body>
+</html>
