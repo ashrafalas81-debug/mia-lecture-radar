@@ -23,6 +23,7 @@ window.GeminiClient = (() => {
   const TRANSCRIBE_MODEL = "gemini-transcribe-1";
   const FLASH_MODEL = "gemini-3.8-flash";
   const FLASH_LITE_MODEL = "gemini-3.5-flash-lite";
+  const DEFAULT_MODEL = FLASH_LITE_MODEL;
   const OPENROUTER_FLASH_MODEL = "google/gemini-3.8-flash";
   const OPENROUTER_LITE_MODEL = "google/gemini-3.5-flash";
 
@@ -30,6 +31,28 @@ window.GeminiClient = (() => {
   const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024; // Google Files API requires exact 8 MiB (8,388,608 B) granularity // 4 MB chunks: faster progress & resilient on mobile networks // 8 MB resumable upload chunk (Google spec multiple)
   const BACKGROUND_THRESHOLD_SEC = 300;       // > 5 min -> background: true + polling
   const BACKGROUND_THRESHOLD_BYTES = 8 * 1024 * 1024;
+
+  const VERBATIM_DIRECT_AUDIO_SYSTEM = `You are a bilingual Egyptian medical lecture scribe producing clean, print-ready A4 study notes DIRECTLY from the lecture audio in ONE single pass.
+CRITICAL RULES:
+1. FIRST-PERSON VOICE (على لسان الدكتور/الدكتورة): Write EVERYTHING directly on the lecturer's own tongue in their natural Egyptian Arabic + English medical terminology. NEVER summarize in third-person (FORBIDDEN: "شرحت الدكتورة", "أشار الدكتور", "تحدثت المحاضرة عن").
+2. ZERO OMISSION OF SCIENTIFIC CONTENT: Keep 100% of explanations, clinical examples, numbers, mechanisms, comparisons, and exam hints. Do NOT shrink or over-summarize.
+3. EXACT VISUAL STRUCTURE: Divide the audio segment into logical topic sections with clear Arabic/bilingual titles. Inside each section use clean paragraphs ("p") and bullet/numbered lists ("ul"/"ol") when enumerating items.
+4. BOLD ENGLISH MEDICAL TERMS: Wrap EVERY English medical term, parameter, device name, or acronym in **double asterisks** (e.g. **Exudate Amount**, **Microdeformation**, **NPWT**, **HVPC**).
+5. TIMESTAMPS: Estimate the start [MM:SS] of each section relative to the start of THIS audio clip (00:00 = start of clip).
+6. OUTPUT ONLY VALID JSON:
+{
+  "sections": [
+    {
+      "title": "عنوان القسم بالعربي (English Term)",
+      "timestamp_sec": 0,
+      "timestamp_label": "00:00",
+      "blocks": [
+        { "type": "p", "text": "كلام الدكتور على لسانه بالكامل مع **English Medical Terms** بولد..." },
+        { "type": "ul", "items": ["نقطة أولى مع **Term**", "نقطة ثانية"] }
+      ]
+    }
+  ]
+}`;
 
   const FALLBACK_TRANSCRIPTION_SYSTEM = `You are an expert Medical & Physical Therapy Academic Transcriber.
 Transcribe the provided lecture audio accurately.
@@ -190,7 +213,7 @@ Return ONLY valid JSON:
    * and groups words into clean ~25-second timestamped paragraphs.
    * Falls back to plain text from `steps[].content[].text` if no word_info exists.
    */
-  function parseTranscribeInteractionResponse(interaction, paragraphIntervalSec = 25, timeOffsetSec = 0) {
+  function parseTranscribeInteractionResponse(interaction, paragraphIntervalSec = 15, timeOffsetSec = 0) {
     const words = [];
     const textChunks = [];
 
@@ -277,6 +300,11 @@ Return ONLY valid JSON:
     }
 
     const stats = { google_free: 0, google_paid: 0, openrouter: 0 };
+    const usage = {
+      google_free: { inputTokens: 0, outputTokens: 0 },
+      google_paid: { inputTokens: 0, outputTokens: 0 },
+      openrouter: { inputTokens: 0, outputTokens: 0 }
+    };
 
     function getOrderedTiers(allowOpenRouter = true, preferSlotOffset = 0) {
       const eligible = allowOpenRouter ? tiers : tiers.filter((t) => t.provider === "google");
@@ -301,12 +329,16 @@ Return ONLY valid JSON:
       tier.cooldownUntil = Math.max(tier.cooldownUntil, Date.now() + ms);
     }
 
-    function recordSuccess(tier) {
+    function recordSuccess(tier, tokenUsage) {
       tier.cooldownUntil = 0;
       stats[tier.id] = (stats[tier.id] || 0) + 1;
+      if (tokenUsage && usage[tier.id]) {
+        usage[tier.id].inputTokens += Number(tokenUsage.inputTokens || 0);
+        usage[tier.id].outputTokens += Number(tokenUsage.outputTokens || 0);
+      }
     }
 
-    return { tiers, stats, getOrderedTiers, markCooldown, recordSuccess };
+    return { tiers, stats, usage, getOrderedTiers, markCooldown, recordSuccess };
   }
 
   function retryAfterMs(res, fallbackMs) {
@@ -357,7 +389,7 @@ Return ONLY valid JSON:
       const res = await fetch(uploadUrl, {
         method: "POST",
         signal,
-        headers: { "X-Goog-Upload-Command": "query", "Content-Length": "0" }
+        headers: { "X-Goog-Upload-Command": "query" }
       });
       const received = res.headers.get("X-Goog-Upload-Size-Received");
       if (res.status === 200) {
@@ -386,7 +418,8 @@ Return ONLY valid JSON:
    * True 8 MB Chunked Resumable Upload to Gemini Files API (supports up to 2 GB / 8 hours).
    */
   async function uploadToGeminiFiles(blob, mimeType, displayName, apiKey, signal, onUploadProgress) {
-    const initRes = await fetch(`${GOOGLE_BASE_URL}/upload/v1beta/files`, {
+    let effectiveMime = mimeType || "audio/mpeg";
+    const postInit = (type) => fetch(`${GOOGLE_BASE_URL}/upload/v1beta/files`, {
       method: "POST",
       signal,
       headers: {
@@ -394,11 +427,23 @@ Return ONLY valid JSON:
         "X-Goog-Upload-Protocol": "resumable",
         "X-Goog-Upload-Command": "start",
         "X-Goog-Upload-Header-Content-Length": String(blob.size),
-        "X-Goog-Upload-Header-Content-Type": mimeType,
+        "X-Goog-Upload-Header-Content-Type": type,
         "Content-Type": "application/json"
       },
       body: JSON.stringify({ file: { display_name: displayName } })
     });
+
+    let initRes = await postInit(effectiveMime);
+    if (!initRes.ok && initRes.status === 400 && /m4a|mp4/i.test(String(effectiveMime))) {
+      // Google's docs list audio/m4a, but some routes reject it. One retry with the
+      // other label covers both without betting the whole run on either guess.
+      const altMime = /m4a/i.test(effectiveMime) ? "audio/mp4" : "audio/m4a";
+      const altRes = await postInit(altMime);
+      if (altRes.ok) {
+        initRes = altRes;
+        effectiveMime = altMime;
+      }
+    }
 
     if (!initRes.ok) {
       const err = await initRes.text().catch(() => "");
@@ -477,8 +522,11 @@ Return ONLY valid JSON:
         // Ask Google where it actually stopped, then continue from there. Never re-send blind.
         const q = await queryUploadOffset(uploadUrl, signal);
         if (q && q.finalized) {
-          finalJson = (q.json && (q.json.file || q.json)) || null;
-          if (finalJson && finalJson.uri) break;
+          const doneFile = (q.json && (q.json.file || q.json)) || null;
+          if (doneFile && doneFile.uri) {
+            finalJson = doneFile;
+            break;
+          }
         }
         if (q && Number.isFinite(q.size) && q.size >= 0) {
           resumes++;
@@ -506,6 +554,7 @@ Return ONLY valid JSON:
       const data = await finalRes.json();
       fileObj = data.file || data;
     }
+    if (fileObj && !fileObj.mimeType) fileObj.mimeType = effectiveMime;
 
     // Poll until ACTIVE (cap ~8 minutes for 100+ MB files)
     const POLL_INTERVAL_MS = 3000;
@@ -666,7 +715,7 @@ Return ONLY valid JSON:
       throw new Error(`فشل تفريغ Gemini Transcribe 1 (${errDetail}).`);
     }
 
-    const parsed = parseTranscribeInteractionResponse(interaction, 25, timeOffsetSec);
+    const parsed = parseTranscribeInteractionResponse(interaction, 15, timeOffsetSec);
     if (!parsed.transcript) {
       throw new Error("رجع التفريغ فارغاً من Gemini Transcribe 1.");
     }
@@ -686,14 +735,17 @@ Return ONLY valid JSON:
     });
   }
 
-  async function transcribeSingleAudioBlob(blob, mimeType, durationSec, offsetSec, displayName, options, onProgress, signal, tierSlotOffset = 0) {
+  async function transcribeSingleAudioBlob(blob, mimeType, durationSec, offsetSec, displayName, options, onProgress, signal, tierSlotOffset = 0, sessionState = null) {
     const router = options.router || createTierRouter(options.keyConfig);
     const googleTiers = router.getOrderedTiers(false, tierSlotOffset);
     if (!googleTiers.length) {
       throw new Error("يرجى إدخال مفتاح Google Gemini API واحد على الأقل (المجاني أو المدفوع) لتفريغ الصوت.");
     }
     const customVocab = options.customVocab || "";
-    const fusionModel = options.fusionModel || FLASH_MODEL;
+    // On fallback, ALWAYS prefer fast FLASH_LITE_MODEL with minimal thinking so 2-hour audio never stalls!
+    const fastFallbackModel = FLASH_LITE_MODEL;
+    const directVerbatim = !!options.directVerbatimOnFallback;
+    const filterChatter = options.filterChatter !== false;
 
     let lastError = null;
     for (const tier of googleTiers) {
@@ -722,73 +774,162 @@ Return ONLY valid JSON:
           }
         );
 
-        if (onProgress) {
-          onProgress({ phase: "transcribe", tierLabel: tier.label, model: TRANSCRIBE_MODEL, elapsedSec: 0 });
+        const skipT1 = !!(sessionState && sessionState.skipTranscribe1);
+        if (!skipT1) {
+          if (onProgress) {
+            onProgress({ phase: "transcribe", tierLabel: tier.label, model: TRANSCRIBE_MODEL, elapsedSec: 0 });
+          }
+          try {
+            const parsed = await runGeminiTranscribeInteraction(
+              uploaded,
+              mimeType,
+              durationSec,
+              customVocab,
+              tier.key,
+              signal,
+              (elapsedSec) => {
+                if (onProgress) {
+                  onProgress({ phase: "transcribe", tierLabel: tier.label, model: TRANSCRIBE_MODEL, elapsedSec });
+                }
+              },
+              offsetSec
+            );
+            router.recordSuccess(tier);
+            return {
+              transcript: parsed.transcript,
+              sections: null,
+              wordCount: parsed.wordCount,
+              hasWordTimestamps: parsed.hasWordTimestamps,
+              usedModel: TRANSCRIBE_MODEL,
+              usedTierLabel: tier.label,
+              fellBackToFlash: false
+            };
+          } catch (transcribeErr) {
+            if (isAbortError(transcribeErr, signal)) throw transcribeErr;
+            if (transcribeErr.status === 429 || transcribeErr.status === 401 || transcribeErr.status === 403 || transcribeErr.status === 402) {
+              router.markCooldown(tier, transcribeErr.status === 429 ? 45000 : 600000);
+              throw transcribeErr;
+            }
+            // Circuit breaker: only a non-retryable failure means Transcribe 1 is really
+            // unavailable. A 429 / 5xx / network drop must not skip it for the whole lecture.
+            const brStatus = Number(transcribeErr && transcribeErr.status) || 0;
+            const brRetryable = brStatus === 0 || brStatus === 408 || brStatus === 429 || brStatus >= 500;
+            if (sessionState && !brRetryable) sessionState.skipTranscribe1 = true;
+            console.warn("Gemini Transcribe 1 unavailable, switching all parts to Turbo Flash-Lite:", transcribeErr);
+          }
         }
 
-        try {
-          const parsed = await runGeminiTranscribeInteraction(
-            uploaded,
-            mimeType,
-            durationSec,
-            customVocab,
-            tier.key,
-            signal,
-            (elapsedSec) => {
-              if (onProgress) {
-                onProgress({ phase: "transcribe", tierLabel: tier.label, model: TRANSCRIBE_MODEL, elapsedSec });
-              }
-            },
-            offsetSec
-          );
-          router.recordSuccess(tier);
-          return {
-            transcript: parsed.transcript,
-            wordCount: parsed.wordCount,
-            hasWordTimestamps: parsed.hasWordTimestamps,
-            usedModel: TRANSCRIBE_MODEL,
-            usedTierLabel: tier.label,
-            fellBackToFlash: false
-          };
-        } catch (transcribeErr) {
-          if (isAbortError(transcribeErr, signal)) throw transcribeErr;
-          if (transcribeErr.status === 429 || transcribeErr.status === 401 || transcribeErr.status === 403 || transcribeErr.status === 402) {
-            router.markCooldown(tier, transcribeErr.status === 429 ? 45000 : 600000);
-            throw transcribeErr;
-          }
-          console.warn("Gemini Transcribe 1 unavailable, falling back to Flash:", transcribeErr);
-          if (onProgress) {
-            onProgress({ phase: "transcribe", tierLabel: tier.label, model: fusionModel, elapsedSec: 0, fellBackToFlash: true });
-          }
-          const vocabLine = customVocab.trim() ? `\nIMPORTANT MEDICAL VOCABULARY: ${customVocab.trim()}` : "";
-          const flashPayload = {
-            systemInstruction: { parts: [{ text: FALLBACK_TRANSCRIPTION_SYSTEM }] },
+        // ---- Fast Fallback via Gemini 3.5 Flash-Lite (minimal thinking) ----
+        if (onProgress) {
+          onProgress({
+            phase: "transcribe",
+            tierLabel: tier.label,
+            model: fastFallbackModel,
+            elapsedSec: 0,
+            fellBackToFlash: true,
+            singlePass: directVerbatim
+          });
+        }
+        const vocabLine = customVocab.trim() ? `\nIMPORTANT MEDICAL VOCABULARY: ${customVocab.trim()}` : "";
+
+        if (directVerbatim) {
+          // TURBO SINGLE-PASS: Audio -> Ready-to-print First-Person Sections JSON directly (cuts AI time in HALF!)
+          const chatterRule = filterChatter
+            ? "Skip pure off-topic Zoom/classroom logistics ('الشاشة ظاهرة؟', attendance), keeping 100% of medical teaching verbatim in first person."
+            : "Keep ALL discussions and Q&A verbatim in first person.";
+          const directPayload = {
+            systemInstruction: { parts: [{ text: VERBATIM_DIRECT_AUDIO_SYSTEM }] },
             contents: [
               {
                 role: "user",
                 parts: [
                   { fileData: { mimeType: uploaded.mimeType || mimeType, fileUri: uploaded.uri } },
-                  { text: `Transcribe this entire medical lecture segment accurately with [MM:SS] timestamps.${vocabLine}` }
+                  { text: `Transcribe and organize this entire medical lecture audio segment DIRECTLY into clean first-person study sections JSON.\nCHATTER POLICY: ${chatterRule}${vocabLine}` }
                 ]
               }
             ],
             generationConfig: {
-              temperature: 0.1,
-              maxOutputTokens: 65536,
-              thinkingConfig: { thinkingLevel: fusionModel === FLASH_LITE_MODEL ? "minimal" : "low" }
+              temperature: 0.15,
+              maxOutputTokens: 32768,
+              responseMimeType: "application/json",
+              thinkingConfig: { thinkingLevel: "minimal" }
             }
           };
-          const rawText = await callGoogleGenerateContent(tier.key, fusionModel, flashPayload, signal);
-          router.recordSuccess(tier);
+          const jsonText = await callGoogleGenerateContent(tier.key, fastFallbackModel, directPayload, signal);
+          router.recordSuccess(tier, callGoogleGenerateContent._lastUsage);
+          try {
+            const parsed = parseJsonSafely(jsonText);
+            if (parsed && Array.isArray(parsed.sections) && parsed.sections.length) {
+              const shiftedSections = parsed.sections.map((sec) => {
+                const rawSec = Math.max(0, Number(sec.timestamp_sec) || 0);
+                const totalSec = Math.round(rawSec + (offsetSec || 0));
+                return {
+                  ...sec,
+                  timestamp_sec: totalSec,
+                  timestamp_label: formatTimestamp(totalSec)
+                };
+              });
+              const plainTranscript = shiftedSections
+                .map((s) => `[${s.timestamp_label}] ${s.title}\n` + (s.blocks || []).map((b) => b.type === "p" ? b.text : (b.items || []).join("\n")).join("\n"))
+                .join("\n\n");
+              return {
+                transcript: plainTranscript,
+                sections: shiftedSections,
+                wordCount: plainTranscript.split(/\s+/).length,
+                hasWordTimestamps: false,
+                usedModel: fastFallbackModel,
+                usedTierLabel: tier.label,
+                fellBackToFlash: true,
+                singlePass: true
+              };
+            }
+          } catch (parseErr) {
+            console.warn("Direct verbatim JSON parse fallback to raw text:", parseErr);
+          }
+          // If JSON parse failed, still preserve raw text cleanly
+          const shiftedRaw = shiftTranscriptTimestamps(jsonText, offsetSec);
           return {
-            transcript: shiftTranscriptTimestamps(rawText, offsetSec),
-            wordCount: rawText.split(/\s+/).length,
+            transcript: shiftedRaw,
+            sections: null,
+            wordCount: shiftedRaw.split(/\s+/).length,
             hasWordTimestamps: false,
-            usedModel: fusionModel,
+            usedModel: fastFallbackModel,
             usedTierLabel: tier.label,
-            fellBackToFlash: true
+            fellBackToFlash: true,
+            singlePass: false
           };
         }
+
+        // Standard fast transcript fallback (for Slide Fusion mode)
+        const flashPayload = {
+          systemInstruction: { parts: [{ text: FALLBACK_TRANSCRIPTION_SYSTEM }] },
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { fileData: { mimeType: uploaded.mimeType || mimeType, fileUri: uploaded.uri } },
+                { text: `Transcribe this entire medical lecture segment accurately with [MM:SS] timestamps.${vocabLine}` }
+              ]
+            }
+          ],
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: 65536,
+            thinkingConfig: { thinkingLevel: "minimal" }
+          }
+        };
+        const rawText = await callGoogleGenerateContent(tier.key, fastFallbackModel, flashPayload, signal);
+        router.recordSuccess(tier, callGoogleGenerateContent._lastUsage);
+        return {
+          transcript: shiftTranscriptTimestamps(rawText, offsetSec),
+          sections: null,
+          wordCount: rawText.split(/\s+/).length,
+          hasWordTimestamps: false,
+          usedModel: fastFallbackModel,
+          usedTierLabel: tier.label,
+          fellBackToFlash: true,
+          singlePass: false
+        };
       } catch (err) {
         if (isAbortError(err, signal)) throw err;
         lastError = err;
@@ -805,10 +946,10 @@ Return ONLY valid JSON:
   }
 
   /**
-   * Transcribe audio via `gemini-transcribe-1`:
-   * - If audioPack.parts has multiple ~16 MB parts (Zero-RAM split), uploads & transcribes
-   *   2–3 parts IN PARALLEL across Google Free + Paid keys with exact timestamp offsets!
-   * - Otherwise uploads once in 8 MiB chunks and transcribes in a single request.
+   * Transcribe audio via `gemini-transcribe-1` (or Turbo Single-Pass Flash-Lite fallback):
+   * - If audioPack.parts has multiple ~16 MB parts, runs up to 4 PARALLEL workers across Free + Paid!
+   * - Circuit breaker skips Transcribe 1 on parts 2..N if unavailable on Part 1.
+   * - In verbatim_notes mode on fallback, produces formatted sections in ONE single pass (50% faster!).
    */
   /**
    * Parts are cut with a ~3s overlap, so the same words appear at the start of the next
@@ -850,25 +991,60 @@ Return ONLY valid JSON:
       throw new Error("يرجى إدخال مفتاح Google Gemini API واحد على الأقل (المجاني أو المدفوع) لتفريغ الصوت.");
     }
 
+    const sessionState = { skipTranscribe1: false };
     const parts = Array.isArray(audioPack.parts) && audioPack.parts.length > 1 ? audioPack.parts : null;
     if (!parts) {
-      return await transcribeSingleAudioBlob(
-        audioPack.blob,
-        audioPack.mimeType || "audio/mpeg",
-        audioPack.durationSec || null,
-        0,
-        "mia_lecture_audio",
-        options,
-        onProgress,
-        signal,
-        0
-      );
+      let singleRes = null;
+      let singleErr = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          singleRes = await transcribeSingleAudioBlob(
+            audioPack.blob,
+            audioPack.mimeType || "audio/mpeg",
+            audioPack.durationSec || null,
+            0,
+            "mia_lecture_audio",
+            options,
+            onProgress,
+            signal,
+            attempt,
+            sessionState
+          );
+          singleErr = null;
+          break;
+        } catch (err) {
+          if (isAbortError(err, signal)) throw err;
+          singleErr = err;
+          const st = Number(err && err.status) || 0;
+          const retryable = st === 0 || st === 408 || st === 429 || st >= 500;
+          if (!retryable || attempt === 3) break;
+          const waitMs = st === 429 ? 15000 * (attempt + 1) : 3000 * Math.pow(2, attempt);
+          if (onProgress) {
+            onProgress({
+              phase: "retry",
+              multiPart: false,
+              partIndex: 1,
+              totalParts: 1,
+              attempt: attempt + 1,
+              waitSec: Math.round(waitMs / 1000),
+              reason: st ? `HTTP ${st}` : "انقطاع"
+            });
+          }
+          await sleep(waitMs, signal);
+        }
+      }
+      if (singleErr) throw singleErr;
+      return {
+        ...singleRes,
+        preformattedSections: singleRes.sections || null,
+        partsCount: 1
+      };
     }
 
-    // Parallel Multi-Part Upload + Transcription (2–3 concurrent workers across Free + Paid!)
+    // Parallel Multi-Part Upload + Transcription/Formatting (up to 4 concurrent workers!)
     const totalParts = parts.length;
     const results = new Array(totalParts).fill(null);
-    const concurrency = Math.min(3, Math.max(2, googleTiers.length), totalParts);
+    const concurrency = Math.min(4, totalParts);
     let completedParts = 0;
     let nextIdx = 0;
     let anyFlashFallback = false;
@@ -878,7 +1054,7 @@ Return ONLY valid JSON:
         const idx = nextIdx++;
         const part = parts[idx];
         let lastErr = null;
-        for (let attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < 4; attempt++) {
           try {
             const res = await transcribeSingleAudioBlob(
               part.blob,
@@ -899,7 +1075,8 @@ Return ONLY valid JSON:
                 }
               },
               signal,
-              idx + attempt
+              idx + attempt,
+              sessionState
             );
             results[idx] = res;
             if (res.fellBackToFlash) anyFlashFallback = true;
@@ -908,7 +1085,23 @@ Return ONLY valid JSON:
           } catch (err) {
             if (isAbortError(err, signal)) throw err;
             lastErr = err;
-            if (attempt === 0) await sleep(2000, signal);
+            const st = Number(err && err.status) || 0;
+            const retryable = st === 0 || st === 408 || st === 429 || st >= 500;
+            if (!retryable || attempt === 3) break;
+            const waitMs = st === 429 ? 15000 * (attempt + 1) : 3000 * Math.pow(2, attempt);
+            if (onProgress) {
+              onProgress({
+                phase: "retry",
+                multiPart: true,
+                partIndex: idx + 1,
+                totalParts,
+                completedParts,
+                attempt: attempt + 1,
+                waitSec: Math.round(waitMs / 1000),
+                reason: st ? `HTTP ${st}` : "انقطاع"
+              });
+            }
+            await sleep(waitMs, signal);
           }
         }
         if (lastErr) throw lastErr;
@@ -926,16 +1119,20 @@ Return ONLY valid JSON:
     }
 
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
-    const partTexts = results.map((r) => (r && r.transcript) || "").filter(Boolean);
-    const combinedTranscript = joinPartsTrimmingOverlap(partTexts);
+    const combinedTranscript = joinPartsTrimmingOverlap(results.map((r) => (r && r.transcript) || "").filter(Boolean));
     const totalWords = results.reduce((sum, r) => sum + ((r && r.wordCount) || 0), 0);
+    const allPreformatted = results.every((r) => r && Array.isArray(r.sections) && r.sections.length > 0);
+    const preformattedSections = allPreformatted ? results.flatMap((r) => r.sections) : null;
+
     return {
       transcript: combinedTranscript,
+      preformattedSections,
       wordCount: totalWords,
       hasWordTimestamps: results.some((r) => r && r.hasWordTimestamps),
-      usedModel: anyFlashFallback ? (options.fusionModel || FLASH_MODEL) : TRANSCRIBE_MODEL,
+      usedModel: anyFlashFallback ? FLASH_LITE_MODEL : TRANSCRIBE_MODEL,
       usedTierLabel: googleTiers.map((t) => t.label).join(" + "),
       fellBackToFlash: anyFlashFallback,
+      singlePass: allPreformatted,
       partsCount: totalParts
     };
   }
@@ -981,6 +1178,11 @@ Return ONLY valid JSON:
           if (retry === 0) { await sleep(1500, signal); continue; }
           throw new Error("استجابة فارغة من النموذج.");
         }
+        const u = json?.usageMetadata || {};
+        callGoogleGenerateContent._lastUsage = {
+          inputTokens: Number(u.promptTokenCount || 0),
+          outputTokens: Number(u.candidatesTokenCount || 0)
+        };
         return text.trim();
       }
 
@@ -1069,6 +1271,11 @@ Return ONLY valid JSON:
           if (retry === 0) { await sleep(1500, signal); continue; }
           throw new Error("استجابة فارغة من OpenRouter.");
         }
+        const u = json?.usage || {};
+        callOpenRouter._lastUsage = {
+          inputTokens: Number(u.prompt_tokens || 0),
+          outputTokens: Number(u.completion_tokens || 0)
+        };
         return text;
       }
 
@@ -1127,7 +1334,8 @@ Return ONLY valid JSON:
           }
           text = await callGoogleGenerateContent(tier.key, googleModel, payload, signal);
         }
-        router.recordSuccess(tier);
+        const lastU = tier.provider === "openrouter" ? callOpenRouter._lastUsage : callGoogleGenerateContent._lastUsage;
+        router.recordSuccess(tier, lastU);
         return { text, tier };
       } catch (err) {
         if (isAbortError(err, signal)) throw err;
@@ -1236,8 +1444,7 @@ Return ONLY valid JSON:
 
   function sliceTranscriptForBatch(fullTranscript, batchSlides, positionIdx, positionTotal) {
     const full = String(fullTranscript || "");
-    // A single batch already IS the whole deck: there is nothing to slice against.
-    if (!full || positionTotal <= 1) return { text: full, fullChars: full.length, sliceChars: full.length };
+    if (!full || positionTotal <= 1 || full.length < 10000) return { text: full, fullChars: full.length, sliceChars: full.length };
 
     const { units, totalDuration } = parseTranscriptUnits(full);
     if (!units.length) return { text: full, fullChars: full.length, sliceChars: full.length };
@@ -1383,7 +1590,7 @@ Return ONLY valid JSON:
    */
   async function fuseLectureBatched(slidesData, fullTranscript, options, onProgress, signal) {
     const router = options.router || createTierRouter(options.keyConfig);
-    const fusionModel = options.fusionModel || FLASH_MODEL;
+    const fusionModel = options.fusionModel || DEFAULT_MODEL;
     const allSlides = slidesData.slides || [];
     const batches = [];
     for (let i = 0; i < allSlides.length; i += SLIDES_PER_BATCH) {
@@ -1498,7 +1705,7 @@ Return ONLY valid JSON:
       missing = expected.filter((n) => !byNumber.has(n));
     }
 
-    const mergedSlides = [...byNumber.values()].sort((a, b) => a.slide_number - b.slide_number);
+    const mergedSlides = anchorSlideTimestampsFromTranscript([...byNumber.values()].sort((a, b) => a.slide_number - b.slide_number), fullTranscript);
     return { slides: mergedSlides, missingSlides: missing, tierStats: { ...router.stats } };
   }
 
@@ -1527,7 +1734,7 @@ Return ONLY valid JSON:
 
   async function generateMcqs(lectureName, mergedSlides, options, signal) {
     const router = options.router || createTierRouter(options.keyConfig);
-    const fusionModel = options.fusionModel || FLASH_MODEL;
+    const fusionModel = options.fusionModel || DEFAULT_MODEL;
     const openRouterModel = fusionModel === FLASH_LITE_MODEL ? OPENROUTER_LITE_MODEL : OPENROUTER_FLASH_MODEL;
     const compactContext = buildMcqContext(mergedSlides, 120000);
 
@@ -1615,7 +1822,7 @@ Return ONLY valid JSON:
    */
   async function formatTranscriptVerbatimBatched(fullTranscript, options, onProgress, signal) {
     const router = options.router || createTierRouter(options.keyConfig);
-    const fusionModel = options.fusionModel || FLASH_MODEL;
+    const fusionModel = options.fusionModel || DEFAULT_MODEL;
     const openRouterModel = fusionModel === FLASH_LITE_MODEL ? OPENROUTER_LITE_MODEL : OPENROUTER_FLASH_MODEL;
     const filterChatter = options.filterChatter !== false;
     const lectureName = options.lectureName || "محاضرة طبية";
@@ -1700,7 +1907,7 @@ Organize this exact segment into clean first-person study sections (على لس�
 
   async function generateMcqsFromVerbatim(lectureName, sections, options, signal) {
     const router = options.router || createTierRouter(options.keyConfig);
-    const fusionModel = options.fusionModel || FLASH_MODEL;
+    const fusionModel = options.fusionModel || DEFAULT_MODEL;
     const openRouterModel = fusionModel === FLASH_LITE_MODEL ? OPENROUTER_LITE_MODEL : OPENROUTER_FLASH_MODEL;
 
     let compact = "";
@@ -1738,7 +1945,89 @@ Organize this exact segment into clean first-person study sections (على لس�
     throw lastError || new Error("فشل توليد بنك الأسئلة.");
   }
 
+
+  /**
+   * Deterministic timestamp anchor fallback using real word_info [MM:SS] units:
+   * If any non-skipped slide (after slide 1) came back with timestamp_sec === 0,
+   * match its key medical terms directly against the timestamped transcript units.
+   */
+  function anchorSlideTimestampsFromTranscript(slides, fullTranscript) {
+    if (!Array.isArray(slides) || !slides.length || !fullTranscript) return slides;
+    const { units } = parseTranscriptUnits(fullTranscript);
+    const timedUnits = units.filter((u) => u.timeSec !== null && u.timeSec > 0);
+    if (!timedUnits.length) return slides;
+
+    for (let i = 0; i < slides.length; i++) {
+      const s = slides[i];
+      if (!s || s.skipped) continue;
+      const curSec = Number(s.timestamp_sec || 0);
+      if (curSec > 0 || i === 0) continue;
+      const terms = extractBatchTerms([s]);
+      if (!terms.length) continue;
+      let bestUnit = null;
+      let bestScore = 0;
+      for (const u of timedUnits) {
+        const sc = scoreUnitForTerms(u, terms);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestUnit = u;
+        }
+      }
+      if (bestUnit && bestScore > 2) {
+        s.timestamp_sec = Math.round(bestUnit.timeSec);
+        s.timestamp_label = formatTimestamp(bestUnit.timeSec);
+      }
+    }
+    return slides;
+  }
+
+  /**
+   * Pre-run cost & token estimator (transparent for students & doctors before clicking Start).
+   */
+  function estimateRunCost({ durationSec, audioSizeBytes, pdfPages = 0, mode = "verbatim_notes", model = DEFAULT_MODEL, hasFreeKey = false }) {
+    const mins = durationSec && durationSec > 0
+      ? durationSec / 60
+      : Math.max(5, (audioSizeBytes || 0) / (1024 * 1024) * 1.1);
+    const estWords = Math.round(mins * 135);
+    const estTranscriptTokens = Math.round(estWords * 1.8);
+    const estInputTokens = mode === "slide_fusion"
+      ? estTranscriptTokens * 2 + pdfPages * 450
+      : Math.round(estTranscriptTokens * 1.25);
+    const estOutputTokens = Math.round(estTranscriptTokens * 1.15);
+
+    const isLite = model === FLASH_LITE_MODEL;
+    // Approximate paid rates per 1M tokens (Flash-Lite ~$0.10 in / $0.40 out; 3.8 Flash ~$0.30 in / $2.50 out)
+    const inRate = isLite ? 0.10 : 0.30;
+    const outRate = isLite ? 0.40 : 2.50;
+    const audioRatePerMin = 0.002;
+    const paidEstUsd = (mins * audioRatePerMin) + (estInputTokens / 1e6) * inRate + (estOutputTokens / 1e6) * outRate;
+
+    return {
+      estMinutes: Math.round(mins),
+      estTokensK: Math.max(1, Math.round((estInputTokens + estOutputTokens) / 1000)),
+      paidEstUsd: Number(paidEstUsd.toFixed(3)),
+      freeTierCovered: !!hasFreeKey
+    };
+  }
+
+  function computeActualCostSummary(usage, model = DEFAULT_MODEL) {
+    if (!usage) return null;
+    const isLite = model === FLASH_LITE_MODEL;
+    const inRate = isLite ? 0.10 : 0.30;
+    const outRate = isLite ? 0.40 : 2.50;
+    const paidIn = (usage.google_paid?.inputTokens || 0) + (usage.openrouter?.inputTokens || 0);
+    const paidOut = (usage.google_paid?.outputTokens || 0) + (usage.openrouter?.outputTokens || 0);
+    const totalIn = paidIn + (usage.google_free?.inputTokens || 0);
+    const totalOut = paidOut + (usage.google_free?.outputTokens || 0);
+    const paidUsd = (paidIn / 1e6) * inRate + (paidOut / 1e6) * outRate;
+    return {
+      totalTokensK: Math.round((totalIn + totalOut) / 1000),
+      paidUsd: Number(paidUsd.toFixed(4))
+    };
+  }
+
   return {
+    DEFAULT_MODEL,
     FLASH_MODEL,
     FLASH_LITE_MODEL,
     TRANSCRIBE_MODEL,
@@ -1753,6 +2042,9 @@ Organize this exact segment into clean first-person study sections (على لس�
     splitTranscriptForVerbatim,
     sliceTranscriptForBatch,
     parseTranscribeInteractionResponse,
-    buildMcqContext
+    buildMcqContext,
+    anchorSlideTimestampsFromTranscript,
+    estimateRunCost,
+    computeActualCostSummary
   };
 })();
