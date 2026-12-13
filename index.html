@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MIA Lecture Fusion v5.1 — تفريغ المحاضرة المنظّم + رادار التريكات</title>
+  <title>MIA Lecture Fusion v5.2 — تفريغ المحاضرة المنظّم + رادار التريكات</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -18,7 +18,7 @@
     <div class="topbar-inner">
       <div class="brand" id="brandHome" role="button" tabindex="0">
         <span class="brand-dot"></span>
-        <span class="brand-name">MIA <strong>Lecture Fusion</strong> <span class="ver-tag">v5.1</span></span>
+        <span class="brand-name">MIA <strong>Lecture Fusion</strong> <span class="ver-tag">v5.2</span></span>
       </div>
 
       <div class="topbar-actions">
@@ -39,7 +39,7 @@
         <p>ارفع <strong>ريكورد المحاضرة فقط</strong> (أو مع السلايدات اختيارياً) لتحصل على <strong>PDF مذاكرة منظّم على لسان الدكتور بالكلمة</strong> وبأقصى سرعة عبر <code>Gemini Transcribe 1</code> + <strong>توازي 3 مفاتيح</strong>.</p>
       </div>
 
-      <!-- Mode Selector (v5.1) -->
+      <!-- Mode Selector (v5.2) -->
       <div class="mode-grid" role="radiogroup" aria-label="اختر وضع الإخراج">
         <button type="button" class="mode-card active" id="modeVerbatimBtn" data-mode="verbatim_notes" aria-pressed="true">
           <div class="mode-card-title">
@@ -64,7 +64,7 @@
           <input type="file" id="audioInput" accept="audio/*,.mp3,.m4a,.wav,.ogg,.webm,.aac,.flac" />
           <div class="drop-icon">🎙️</div>
           <div class="drop-title">تسجيل المحاضرة الصوتي (مطلوب)</div>
-          <div class="drop-sub" id="audioInfo">MP3 / M4A / WAV / OGG — حتى 8 ساعات · رفع مقسّم سريع 8 MB مقاوم للتعليق</div>
+          <div class="drop-sub" id="audioInfo">MP3 / M4A / WAV / OGG — حتى 8 ساعات · قص تلقائي للأجزاء (~16 MB) للرفع والتفريغ بالتوازي</div>
         </label>
 
         <label class="dropzone" id="pdfDropzone">
@@ -80,6 +80,10 @@
         <label class="opt-check" id="filterChatterWrap">
           <input type="checkbox" id="filterChatterCheck" checked />
           <span>تنقية كلام الزوم والنداء الجانبي مع الحفاظ على 100% من الشرح العلمي</span>
+        </label>
+        <label class="opt-check">
+          <input type="checkbox" id="splitLargeAudioCheck" checked />
+          <span>✂️ قص الصوت الكبير تلقائياً (~16 MB/جزء) للرفع والتفريغ بالتوازي</span>
         </label>
         <label class="opt-check">
           <input type="checkbox" id="includeMcqsCheck" />
@@ -186,7 +190,7 @@
         <div class="radar-chips" id="radarChips"></div>
       </div>
 
-      <!-- Verbatim First-Person Organized Study Document (v5.1 default) -->
+      <!-- Verbatim First-Person Organized Study Document (v5.2 default) -->
       <div id="verbatimFeed" hidden></div>
 
       <!-- Slide Fusion Feed (optional mode) -->
