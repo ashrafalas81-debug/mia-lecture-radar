@@ -22,6 +22,7 @@ window.GeminiClient = (() => {
   // CORS preflight that Google's endpoint rejects, which made every browser call fail with
   // "TypeError: Failed to fetch" and silently push every run onto the Flash-Lite fallback.
   const INTERACTIONS_API_REVISION = "2026-05-20";
+  let lastTranscribe1Error = "";
 
   const TRANSCRIBE_MODEL = "gemini-transcribe-1";
   const FLASH_MODEL = "gemini-3.8-flash";
@@ -810,6 +811,8 @@ Return ONLY valid JSON:
               router.markCooldown(tier, transcribeErr.status === 429 ? 45000 : 600000);
               throw transcribeErr;
             }
+            const stCode = Number(transcribeErr && transcribeErr.status) || 0;
+            lastTranscribe1Error = `HTTP ${stCode || "—"} · ${String((transcribeErr && transcribeErr.message) || transcribeErr).slice(0, 240)}`;
             // Circuit breaker: only a non-retryable failure means Transcribe 1 is really
             // unavailable. A 429 / 5xx / network drop must not skip it for the whole lecture.
             const brStatus = Number(transcribeErr && transcribeErr.status) || 0;
@@ -2045,6 +2048,7 @@ Organize this exact segment into clean first-person study sections (على لس�
     buildMcqContext,
     anchorSlideTimestampsFromTranscript,
     estimateRunCost,
-    computeActualCostSummary
+    computeActualCostSummary,
+    getLastTranscribe1Error: () => lastTranscribe1Error
   };
 })();
