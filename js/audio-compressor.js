@@ -32,16 +32,31 @@ window.AudioCompressor = (() => {
     return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
   }
 
+  // Gemini Transcribe 1 documents these audio MIME types: audio/wav, audio/mp3,
+  // audio/aiff, audio/aac, audio/ogg, audio/flac, audio/mpeg, audio/m4a, audio/opus,
+  // audio/webm, audio/l16. Phones report m4a as audio/x-m4a / audio/mp4 / video/mp4,
+  // which is not on that list, so the extension decides first and the declared type
+  // is only normalised or used as a last resort.
+  const EXT_MIME = {
+    mp3: "audio/mp3", mpga: "audio/mp3", mpeg: "audio/mpeg",
+    m4a: "audio/m4a", mp4: "audio/m4a",
+    wav: "audio/wav", wave: "audio/wav",
+    ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/opus",
+    aac: "audio/aac", flac: "audio/flac", webm: "audio/webm",
+    aiff: "audio/aiff", aif: "audio/aiff", l16: "audio/l16"
+  };
+
   function inferMimeType(file) {
-    if (file.type) return file.type;
     const name = (file.name || "").toLowerCase();
-    if (name.endsWith(".mp3")) return "audio/mpeg";
-    if (name.endsWith(".m4a")) return "audio/m4a";
-    if (name.endsWith(".wav")) return "audio/wav";
-    if (name.endsWith(".ogg")) return "audio/ogg";
-    if (name.endsWith(".aac")) return "audio/aac";
-    if (name.endsWith(".webm")) return "audio/webm";
-    if (name.endsWith(".flac")) return "audio/flac";
+    const dot = name.lastIndexOf(".");
+    const ext = dot === -1 ? "" : name.slice(dot + 1);
+    if (EXT_MIME[ext]) return EXT_MIME[ext];
+    const declared = String(file.type || "").toLowerCase();
+    if (declared === "audio/x-m4a" || declared === "audio/mp4" || declared === "audio/m4a" || declared === "video/mp4") return "audio/m4a";
+    if (declared === "audio/x-wav" || declared === "audio/wave") return "audio/wav";
+    if (declared === "audio/x-flac") return "audio/flac";
+    if (declared === "audio/x-aiff") return "audio/aiff";
+    if (declared.indexOf("audio/") === 0 || declared.indexOf("video/") === 0) return declared;
     return "audio/mpeg";
   }
 
