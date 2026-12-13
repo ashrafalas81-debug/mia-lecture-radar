@@ -1,20 +1,20 @@
 /**
- * MIA Lecture Fusion v5.0 — Zero-Crash RAM-Safe Audio Handler
+ * MIA Lecture Fusion v5.1 — Zero-Crash RAM-Safe Audio Handler
  * Because Gemini Transcribe 1 natively transcribes up to 8 hours in a single
  * Interactions API request (MP3, M4A, WAV, OGG, AAC, FLAC, WebM), we NEVER need
  * to slice long audio or decode long recordings in browser RAM!
  * 1. Short recordings (<= 10 min mobile / <= 12 min desktop AND 3–10 MB):
- *    optional in-browser 16kHz Mono 32kbps MP3 compression for faster mobile upload.
+ *    optional in-browser 16kHz Mono 24kbps MP3 compression for faster mobile upload.
  * 2. Everything else (including 120+ min / 100+ MB files up to 2 GB):
  *    ZERO-RAM direct 8 MB chunked resumable upload to Gemini Files API.
  */
 window.AudioCompressor = (() => {
   const TARGET_SAMPLE_RATE = 16000;
-  const MP3_KBPS = 32;
+  const MP3_KBPS = 24;
 
   const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
-  const SAFE_DECODE_LIMIT_BYTES = (isMobile ? 6 : 10) * 1024 * 1024;
-  const SAFE_DECODE_MAX_SECONDS = isMobile ? 600 : 720;
+  const SAFE_DECODE_LIMIT_BYTES = (isMobile ? 25 : 45) * 1024 * 1024;
+  const SAFE_DECODE_MAX_SECONDS = isMobile ? 1800 : 3000;
 
   function formatBytes(bytes) {
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + " KB";
@@ -159,7 +159,7 @@ window.AudioCompressor = (() => {
       return { mode: "direct_large", blob: file, mimeType, originalSize, processedSize: originalSize, durationSec };
     }
 
-    // 3. Short recording (3–10 MB): compress to lightweight 16kHz Mono 32kbps MP3 for faster upload.
+    // 3. Short recording (3–10 MB): compress to lightweight 16kHz Mono 24kbps MP3 for faster upload.
     if (typeof window.lamejs !== "undefined") {
       try {
         if (onProgress) onProgress(20, `ضغط الصوت الخفيف (${formatBytes(originalSize)})...`);
@@ -175,7 +175,7 @@ window.AudioCompressor = (() => {
         }
         throwIfAborted(signal);
 
-        if (onProgress) onProgress(55, "تحويل الصوت إلى 16kHz Mono 32kbps MP3...");
+        if (onProgress) onProgress(55, "تحويل الصوت إلى 16kHz Mono 24kbps MP3...");
         const pcm16 = await downsampleTo16kMono(audioBuffer, signal);
         const mp3Blob = await encodePcmToMp3(pcm16, signal);
 
