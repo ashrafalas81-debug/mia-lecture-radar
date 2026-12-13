@@ -371,7 +371,7 @@
         notice.hidden = false;
       } else if (file.size > AudioCompressor.SAFE_DECODE_LIMIT_BYTES || (durationSec && durationSec > AudioCompressor.SAFE_DECODE_MAX_SECONDS)) {
         $("compressionBadgeText").textContent =
-          `⚡ تسجيل طويل${durLabel} (${AudioCompressor.formatBytes(file.size)}): رفع مقسّم سريع 4 MB مع مهلة وإعادة محاولة تلقائية + تفريغ بطلب واحد عبر Gemini Transcribe 1.`;
+          `⚡ تسجيل طويل${durLabel} (${AudioCompressor.formatBytes(file.size)}): رفع مقسّم سريع 8 MB مع مهلة وإعادة محاولة تلقائية + تفريغ بطلب واحد عبر Gemini Transcribe 1.`;
         notice.hidden = false;
       }
     });
