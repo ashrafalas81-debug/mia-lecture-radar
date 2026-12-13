@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MIA Lecture Fusion v5.0 — رادار تريكات المحاضرة</title>
+  <title>MIA Lecture Fusion v5.1 — تفريغ المحاضرة المنظّم + رادار التريكات</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -18,7 +18,7 @@
     <div class="topbar-inner">
       <div class="brand" id="brandHome" role="button" tabindex="0">
         <span class="brand-dot"></span>
-        <span class="brand-name">MIA <strong>Lecture Fusion</strong> <span class="ver-tag">v5.0</span></span>
+        <span class="brand-name">MIA <strong>Lecture Fusion</strong> <span class="ver-tag">v5.1</span></span>
       </div>
 
       <div class="topbar-actions">
@@ -36,22 +36,54 @@
     <section id="stageUpload" class="stage">
       <div class="hero">
         <h1>منقذ المحاضرة الفايتة</h1>
-        <p>تفريغ بدقة كلمة بكلمة حتى <strong>8 ساعات في طلب واحد</strong> عبر <code>Gemini Transcribe 1</code> + دمج متوازي ذكي عبر <strong>3 مفاتيح</strong> (Google Free → Paid → OpenRouter) لاستخراج <strong>رادار التريكات</strong>.</p>
+        <p>ارفع <strong>ريكورد المحاضرة فقط</strong> (أو مع السلايدات اختيارياً) لتحصل على <strong>PDF مذاكرة منظّم على لسان الدكتور بالكلمة</strong> وبأقصى سرعة عبر <code>Gemini Transcribe 1</code> + <strong>توازي 3 مفاتيح</strong>.</p>
       </div>
 
-      <div class="upload-grid">
-        <label class="dropzone" id="pdfDropzone">
-          <input type="file" id="pdfInput" accept="application/pdf,.pdf" />
-          <div class="drop-icon">📄</div>
-          <div class="drop-title">ملف السلايدات (PDF)</div>
-          <div class="drop-sub" id="pdfInfo">يدعم السلايدات النصية والمصوّرة والرسومات الطبية (Vision تلقائي)</div>
-        </label>
+      <!-- Mode Selector (v5.1) -->
+      <div class="mode-grid" role="radiogroup" aria-label="اختر وضع الإخراج">
+        <button type="button" class="mode-card active" id="modeVerbatimBtn" data-mode="verbatim_notes" aria-pressed="true">
+          <div class="mode-card-title">
+            <span>📝 تفريغ منظّم على لسان الدكتور</span>
+            <span class="mode-badge">الافتراضي · PDF نظيف</span>
+          </div>
+          <div class="mode-card-desc">يطلع كلام الدكتور زي ما هو بالمللي (بصيغة المتكلم بدون اختصار) في عناوين وفقرات ونقط ومصطلحات إنجليزي بولد — <strong>بدون ما تحتاج ترفع PDF</strong>.</div>
+        </button>
 
+        <button type="button" class="mode-card" id="modeFusionBtn" data-mode="slide_fusion" aria-pressed="false">
+          <div class="mode-card-title">
+            <span>🎯 دمج السلايدات + رادار التريكات</span>
+            <span class="mode-badge">PDF + صوت</span>
+          </div>
+          <div class="mode-card-desc">يربط كل سلايد بشرح الدكتور مع استخراج تريكات ليلة الامتحان (تجاهل تلقائي للمراجع والصفحات غير المشروحة).</div>
+        </button>
+      </div>
+
+      <!-- Upload Dropzones (Audio First!) -->
+      <div class="upload-grid">
         <label class="dropzone" id="audioDropzone">
           <input type="file" id="audioInput" accept="audio/*,.mp3,.m4a,.wav,.ogg,.webm,.aac,.flac" />
           <div class="drop-icon">🎙️</div>
-          <div class="drop-title">تسجيل المحاضرة الصوتي</div>
-          <div class="drop-sub" id="audioInfo">MP3 / M4A / WAV / OGG — حتى 8 ساعات و 2 GB بدون سحب رامات</div>
+          <div class="drop-title">تسجيل المحاضرة الصوتي (مطلوب)</div>
+          <div class="drop-sub" id="audioInfo">MP3 / M4A / WAV / OGG — حتى 8 ساعات · رفع مقسّم سريع 4 MB مقاوم للتعليق</div>
+        </label>
+
+        <label class="dropzone" id="pdfDropzone">
+          <input type="file" id="pdfInput" accept="application/pdf,.pdf" />
+          <div class="drop-icon">📄</div>
+          <div class="drop-title" id="pdfTitle">ملف السلايدات PDF (اختياري)</div>
+          <div class="drop-sub" id="pdfInfo">في وضع التفريغ: اختياري (بيسحب منه المصطلحات الطبية تلقائياً لضبط الإملاء)</div>
+        </label>
+      </div>
+
+      <!-- Quick Options Row -->
+      <div class="options-row" id="optionsRow">
+        <label class="opt-check" id="filterChatterWrap">
+          <input type="checkbox" id="filterChatterCheck" checked />
+          <span>تنقية كلام الزوم والنداء الجانبي مع الحفاظ على 100% من الشرح العلمي</span>
+        </label>
+        <label class="opt-check">
+          <input type="checkbox" id="includeMcqsCheck" />
+          <span>إضافة بنك أسئلة (MCQs) في آخر الملف</span>
         </label>
       </div>
 
@@ -61,12 +93,14 @@
 
       <div class="cta-wrap">
         <button type="button" class="btn-primary" id="startBtn" disabled>
-          ابدأ التفريغ واستخراج رادار التريكات
+          ابدأ التفريغ المنظّم على لسان الدكتور
         </button>
         <div class="secondary-links">
           <button type="button" class="btn-link" id="demoBtn">⚡ جرّب بمثال محاضرة حقيقي (بدون مفتاح)</button>
           <span class="link-sep" aria-hidden="true">·</span>
           <button type="button" class="btn-link" id="importJsonBtn">📂 فتح محاضرة محفوظة (JSON)</button>
+          <span class="link-sep" id="transcriptTxtSep" aria-hidden="true" hidden>·</span>
+          <button type="button" class="btn-link" id="transcriptTxtBtn" hidden>📄 تنزيل تفريغ المحاضرة (.txt)</button>
           <input type="file" id="importJsonInput" accept="application/json,.json" hidden />
         </div>
       </div>
@@ -74,7 +108,7 @@
       <div class="restore-banner" id="restoreBanner" hidden>
         <div id="restoreBannerText"></div>
         <div class="restore-actions">
-          <button type="button" class="btn-primary-sm" id="resumeSavedBtn" hidden>استكمال الدمج من التفريغ المحفوظ</button>
+          <button type="button" class="btn-primary-sm" id="resumeSavedBtn" hidden>استكمال التنسيق من التفريغ المحفوظ</button>
           <button type="button" class="btn-outline" id="discardSavedBtn">بدء محاضرة جديدة وحذف المحفوظ</button>
         </div>
       </div>
@@ -97,11 +131,11 @@
         <p class="proc-detail" id="procDetail">بدء المعالجة...</p>
 
         <ul class="step-list" id="stepList">
-          <li data-step="pdf"><span class="step-ic">○</span> استخراج السلايدات + فحص الصور والرسومات الطبية (Vision)</li>
-          <li data-step="compress"><span class="step-ic">○</span> تجهيز الصوت (بدون تحميل الملف الكامل في الرامات)</li>
-          <li data-step="transcribe"><span class="step-ic">○</span> تفريغ الصوت بدقة كلمة بكلمة (Gemini Transcribe 1)</li>
-          <li data-step="fuse"><span class="step-ic">○</span> دمج السلايدات بالتوازي الذكي + رادار التريكات</li>
-          <li data-step="mcqs"><span class="step-ic">○</span> توليد بنك أسئلة ليلة الامتحان (MCQs)</li>
+          <li data-step="pdf"><span class="step-ic">○</span> <span id="stepPdfLabel">تحضير المصطلحات الطبية / السلايدات</span></li>
+          <li data-step="compress"><span class="step-ic">○</span> <span id="stepCompressLabel">تجهيز الصوت للرفع السريع</span></li>
+          <li data-step="transcribe"><span class="step-ic">○</span> <span id="stepTranscribeLabel">تفريغ الصوت بدقة كلمة بكلمة (Gemini Transcribe 1)</span></li>
+          <li data-step="fuse"><span class="step-ic">○</span> <span id="stepFuseLabel">تنسيق المحاضرة على لسان الدكتور بالتوازي الذكي</span></li>
+          <li data-step="mcqs"><span class="step-ic">○</span> <span id="stepMcqsLabel">توليد بنك أسئلة ليلة الامتحان (اختياري)</span></li>
         </ul>
 
         <div class="proc-stats" id="procStats" hidden></div>
@@ -113,13 +147,17 @@
     <!-- ==================== STAGE 3: RESULTS WORKSPACE ==================== -->
     <section id="stageResults" class="stage" hidden>
 
-      <div class="results-toolbar">
+      <div class="results-toolbar" id="resultsToolbar">
         <div class="toolbar-top">
           <div>
             <h2 class="lecture-title" id="resTitle">عنوان المحاضرة</h2>
             <div class="lecture-sub" id="resMeta"></div>
           </div>
           <div class="toolbar-actions">
+            <label class="print-toggle-label" id="printOrigWrap" hidden>
+              <input type="checkbox" id="printOrigCheck" />
+              <span>طباعة نص السلايد الأصلي</span>
+            </label>
             <button type="button" class="btn-outline" id="reattachAudioBtn" hidden>🔊 ربط ملف الصوت</button>
             <input type="file" id="reattachAudioInput" accept="audio/*,.mp3,.m4a,.wav,.ogg,.webm,.aac,.flac" hidden />
             <button type="button" class="btn-outline" id="exportJsonBtn">💾 حفظ JSON</button>
@@ -128,7 +166,7 @@
           </div>
         </div>
 
-        <div class="filter-bar">
+        <div class="filter-bar" id="filterBar">
           <div class="filter-pills" id="filterPills">
             <button type="button" class="pill active" data-filter="all">الكل</button>
             <button type="button" class="pill pill-red" data-filter="red">🔴 رادار التريكات فقط</button>
@@ -148,7 +186,11 @@
         <div class="radar-chips" id="radarChips"></div>
       </div>
 
-      <div class="slides-feed" id="slidesFeed"></div>
+      <!-- Verbatim First-Person Organized Study Document (v5.1 default) -->
+      <div id="verbatimFeed" hidden></div>
+
+      <!-- Slide Fusion Feed (optional mode) -->
+      <div class="slides-feed" id="slidesFeed" hidden></div>
 
       <div class="mcq-section" id="mcqSection" hidden>
         <div class="section-header">
@@ -207,25 +249,25 @@
         </div>
 
         <div class="form-group">
-          <label for="apiKeyOpenRouter"><span class="step-badge">3️⃣</span>مفتاح OpenRouter (الأولوية الثالثة — للدمج والأسئلة بسرعة فائقة)</label>
+          <label for="apiKeyOpenRouter"><span class="step-badge">3️⃣</span>مفتاح OpenRouter (الأولوية الثالثة — للتنسيق والدمج بسرعة فائقة)</label>
           <div class="input-row">
-            <input type="password" id="apiKeyOpenRouter" placeholder="sk-or-v1-... (اختياري — احتياطي وتوازي للدمج و Vision)" autocomplete="off" />
+            <input type="password" id="apiKeyOpenRouter" placeholder="sk-or-v1-... (اختياري — احتياطي وتوازي للتنسيق و Vision)" autocomplete="off" />
             <button type="button" class="btn-eye" data-target="apiKeyOpenRouter">إظهار</button>
           </div>
           <div class="field-status" id="statusKeyOpenRouter"></div>
         </div>
 
         <div class="form-group">
-          <label for="fusionModel">موديل الدمج وبنك الأسئلة (التفريغ دائماً بـ Gemini Transcribe 1)</label>
+          <label for="fusionModel">موديل التنسيق والدمج (التفريغ دائماً بـ Gemini Transcribe 1)</label>
           <select id="fusionModel">
-            <option value="gemini-3.8-flash">Gemini 3.8 Flash — الأقوى والأذكى للدمج والـ Vision (موصى به)</option>
+            <option value="gemini-3.8-flash">Gemini 3.8 Flash — الأقوى والأذكى للتنسيق والـ Vision (موصى به)</option>
             <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite — الأسرع والأوفر في التوكنز</option>
           </select>
         </div>
 
         <div class="form-group">
           <label for="customVocab">مصطلحات طبية مهمة في المحاضرة (حتى 1,000 مصطلح لـ Transcribe 1)</label>
-          <textarea id="customVocab" rows="2" placeholder="مثال: Supraspinatus, Bankart lesion, Hill-Sachs, Glenohumeral"></textarea>
+          <textarea id="customVocab" rows="2" placeholder="مثال: Exudate Amount, HVPC, Microdeformation, NPWT, Brachial Plexus"></textarea>
         </div>
 
         <div class="modal-note">
