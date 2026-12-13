@@ -1,5 +1,8 @@
 /**
- * MIA Lecture Fusion v5.0 — Main UI Controller (Smart 3-Tier Router + Gemini Transcribe 1)
+ * MIA Lecture Fusion v5.1 — Main UI Controller
+ * Default: Verbatim First-Person Organized Study PDF (Audio-Only or Audio + Optional PDF)
+ * Optional: Slide Fusion + Exam-Night Radar (PDF + Audio)
+ * Engine: Gemini Transcribe 1 + Smart 3-Tier Parallel Router (Free -> Paid -> OpenRouter)
  */
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -7,6 +10,7 @@
   const STORAGE_KEY = "mia_fusion_settings_v5";
   const LEGACY_STORAGE_KEY = "mia_fusion_settings_v2";
   let settings = loadSettings();
+  let outputMode = "verbatim_notes"; // "verbatim_notes" (default) | "slide_fusion"
   let pdfFile = null;
   let audioFile = null;
   let audioObjectUrl = null;
@@ -16,7 +20,7 @@
   let isRunning = false;
   let isDemo = false;
   let mcqState = { answered: 0, correct: 0 };
-  let savedState = null; // last pipeline state persisted to IndexedDB
+  let savedState = null;
 
   function loadSettings() {
     try {
@@ -30,7 +34,6 @@
           customVocab: saved.customVocab || ""
         };
       }
-      // Seamless migration from v2/v4 settings if present
       const legacy = JSON.parse(localStorage.getItem(LEGACY_STORAGE_KEY) || "{}");
       return {
         googleFreeKey: legacy.apiKey1 || "",
@@ -101,6 +104,37 @@
     }
   }
 
+  function setOutputMode(mode) {
+    outputMode = mode === "slide_fusion" ? "slide_fusion" : "verbatim_notes";
+    const isVerbatim = outputMode === "verbatim_notes";
+    $("modeVerbatimBtn").classList.toggle("active", isVerbatim);
+    $("modeVerbatimBtn").setAttribute("aria-pressed", String(isVerbatim));
+    $("modeFusionBtn").classList.toggle("active", !isVerbatim);
+    $("modeFusionBtn").setAttribute("aria-pressed", String(!isVerbatim));
+
+    $("pdfTitle").textContent = isVerbatim
+      ? "ملف السلايدات PDF (اختياري)"
+      : "ملف السلايدات PDF (مطلوب لوضع الدمج)";
+    if (!pdfFile) {
+      $("pdfInfo").textContent = isVerbatim
+        ? "في وضع التفريغ: اختياري (بيسحب منه المصطلحات الطبية تلقائياً لضبط الإملاء)"
+        : "يدعم السلايدات النصية والمصوّرة والرسومات الطبية (Vision تلقائي)";
+    }
+
+    $("filterChatterWrap").hidden = !isVerbatim;
+    $("includeMcqsCheck").checked = !isVerbatim;
+
+    $("startBtn").textContent = isVerbatim
+      ? "ابدأ التفريغ المنظّم على لسان الدكتور"
+      : "ابدأ دمج السلايدات واستخراج رادار التريكات";
+
+    showError("");
+    updateStartBtn();
+  }
+
+  $("modeVerbatimBtn").addEventListener("click", () => setOutputMode("verbatim_notes"));
+  $("modeFusionBtn").addEventListener("click", () => setOutputMode("slide_fusion"));
+
   function showStage(stageId) {
     ["stageUpload", "stageProcessing", "stageResults"].forEach((id) => {
       $(id).hidden = id !== stageId;
@@ -109,7 +143,8 @@
   }
 
   function updateStartBtn() {
-    $("startBtn").disabled = isRunning || !(pdfFile && audioFile);
+    const ready = outputMode === "verbatim_notes" ? !!audioFile : !!(pdfFile && audioFile);
+    $("startBtn").disabled = isRunning || !ready;
     $("demoBtn").disabled = isRunning;
     $("importJsonBtn").disabled = isRunning;
   }
@@ -134,9 +169,10 @@
   }
 
   // PERSISTENCE (IndexedDB): paid work survives a page refresh.
-  const MAX_PERSISTED_IMAGE_CHARS = 4000000; // ~3 MB of JPEG data
+  const MAX_PERSISTED_IMAGE_CHARS = 4000000;
 
   function slidesForStorage(slidesData) {
+    if (!slidesData) return { imagesOmitted: false, slidesData: null };
     const slides = slidesData.slides || [];
     const imageChars = slides.reduce((sum, s) => sum + (s.image_base64 ? s.image_base64.length : 0), 0);
     const imagesOmitted = imageChars > MAX_PERSISTED_IMAGE_CHARS;
@@ -166,7 +202,8 @@
   }
 
   function attachOriginalSlides(mergedSlides, slidesData) {
-    const origMap = new Map(((slidesData && slidesData.slides) || []).map((s) => [s.slide_number, s]));
+    if (!slidesData || !slidesData.slides) return;
+    const origMap = new Map(slidesData.slides.map((s) => [s.slide_number, s]));
     (mergedSlides || []).forEach((s) => {
       const orig = origMap.get(s.slide_number);
       if (orig) {
@@ -179,9 +216,10 @@
   }
 
   async function persistPipeline(patch) {
-    savedState = { ...(savedState || {}), ...patch, version: 3, savedAt: Date.now() };
+    savedState = { ...(savedState || {}), ...patch, version: 5, savedAt: Date.now() };
     try {
       await window.LectureStore.save(savedState);
+      refreshTranscriptButton();
       return true;
     } catch (err) {
       console.warn("تعذر حفظ تقدم المحاضرة محليًا:", err);
@@ -199,6 +237,7 @@
     } catch (err) {
       console.warn("تعذر حذف الشغل المحفوظ محليًا:", err);
     }
+    setTranscriptButtonVisible(false);
   }
 
   function savedAtText(ts) {
@@ -212,14 +251,16 @@
 
   function imagesOmittedNote() {
     return savedState && savedState.imagesOmitted
-      ? " ملحوظة: صور السلايدات المصوّرة لم تُحفظ لكبر حجمها، فالاستكمال هيعتمد على نصها المستخرج بس؛ لجودة Vision كاملة ابدأ من جديد وارفع الـ PDF تاني."
+      ? " ملحوظة: صور السلايدات المصوّرة لم تُحفظ لكبر حجمها، فالاستكمال هيعتمد على نصها المستخرج بس."
       : "";
   }
 
   function showResumeBanner(title) {
+    const modeLabel = (savedState && savedState.mode === "slide_fusion") ? "الدمج" : "التنسيق";
     $("restoreBannerText").textContent =
       `♻️ فيه محاضرة محفوظة («${title || (savedState && savedState.lectureTitle) || "المحاضرة"}»)${savedAtText(savedState && savedState.savedAt)}: التفريغ الصوتي خلص واتحفظ، ` +
-      `وتقدر تستكمل الدمج من غير ما تعيد التفريغ تاني.` + imagesOmittedNote();
+      `وتقدر تستكمل ${modeLabel} من غير ما تعيد التفريغ تاني.` + imagesOmittedNote();
+    $("resumeSavedBtn").textContent = `استكمال ${modeLabel} من التفريغ المحفوظ`;
     $("resumeSavedBtn").hidden = false;
     $("restoreBanner").hidden = false;
   }
@@ -232,13 +273,34 @@
       console.warn("تعذر قراءة الشغل المحفوظ محليًا:", err);
       return;
     }
-    if (!state || !state.slidesData) return;
+    if (!state) return;
     savedState = state;
-    const title = state.lectureTitle || state.slidesData.fileName || "المحاضرة";
+    const title = state.lectureTitle || (state.slidesData && state.slidesData.fileName) || "المحاضرة";
 
+    // Restore completed Verbatim Notes
+    if (state.mode === "verbatim_notes" && Array.isArray(state.sections) && state.sections.length) {
+      isDemo = false;
+      currentResult = {
+        mode: "verbatim_notes",
+        lecture_title: title,
+        sections: state.sections,
+        mcqs: Array.isArray(state.mcqs) ? state.mcqs : [],
+        fellBackToFlash: !!state.fellBackToFlash
+      };
+      renderVerbatimResults(currentResult, false);
+      const notice = $("restoredNotice");
+      notice.textContent =
+        `♻️ ده تفريغ مسترجع من حفظ سابق${savedAtText(state.savedAt)} — لتشغيل أزرار التوقيت الصوتي، اضغط «🔊 ربط ملف الصوت» بالأعلى.`;
+      notice.hidden = false;
+      showStage("stageResults");
+      return;
+    }
+
+    // Restore completed Slide Fusion
     if (Array.isArray(state.mergedSlides) && state.mergedSlides.length) {
       isDemo = false;
       currentResult = {
+        mode: "slide_fusion",
         lecture_title: title,
         summary_line: state.summary_line || "",
         slides: state.mergedSlides,
@@ -251,9 +313,7 @@
       const notice = $("restoredNotice");
       notice.textContent =
         `♻️ ده شغل مسترجع من حفظ سابق${savedAtText(state.savedAt)} — لم يتم إعادة التفريغ. ` +
-        `لتشغيل أزرار التوقيت الصوتي، اضغط «🔊 ربط ملف الصوت» بالأعلى واختر ملف التسجيل من جهازك.` +
-        imagesOmittedNote() +
-        ` لبدء محاضرة جديدة وحذف المحفوظ اضغط «محاضرة جديدة».`;
+        `لتشغيل أزرار التوقيت الصوتي، اضغط «🔊 ربط ملف الصوت» بالأعلى.` + imagesOmittedNote();
       notice.hidden = false;
       showStage("stageResults");
       return;
@@ -264,11 +324,12 @@
       return;
     }
 
-    $("restoreBannerText").textContent =
-      `♻️ فيه سلايدات محفوظة («${title}»)${savedAtText(state.savedAt)} لكن التفريغ الصوتي ماكملش، ` +
-      `فابدأ المعالجة من جديد برفع الملفات.` + imagesOmittedNote();
-    $("resumeSavedBtn").hidden = true;
-    $("restoreBanner").hidden = false;
+    if (state.slidesData) {
+      $("restoreBannerText").textContent =
+        `♻️ فيه سلايدات محفوظة («${title}»)${savedAtText(state.savedAt)} لكن التفريغ الصوتي ماكملش، فابدأ المعالجة من جديد.`;
+      $("resumeSavedBtn").hidden = true;
+      $("restoreBanner").hidden = false;
+    }
   }
 
   // FILE HANDLERS
@@ -299,12 +360,18 @@
     notice.hidden = true;
     AudioCompressor.getMediaDuration(file).then((durationSec) => {
       if (audioFile !== file) return;
-      const longRecording =
-        durationSec === null || durationSec > AudioCompressor.SAFE_DECODE_MAX_SECONDS;
-      if (file.size > 3 * 1024 * 1024 && (longRecording || file.size > AudioCompressor.SAFE_DECODE_LIMIT_BYTES)) {
-        const durLabel = durationSec ? ` (${AudioCompressor.formatTime(durationSec)})` : "";
+      const durLabel = durationSec ? ` (${AudioCompressor.formatTime(durationSec)})` : "";
+      const willCompress =
+        file.size > AudioCompressor.COMPRESS_THRESHOLD_BYTES &&
+        file.size <= AudioCompressor.SAFE_DECODE_LIMIT_BYTES &&
+        (durationSec === null || durationSec <= AudioCompressor.SAFE_DECODE_MAX_SECONDS);
+      if (willCompress) {
         $("compressionBadgeText").textContent =
-          `⚡ تسجيل طويل${durLabel} (${AudioCompressor.formatBytes(file.size)}): رفع مقسّم 8 MB بدون سحب رامات + تفريغ بطلب واحد عبر Gemini Transcribe 1.`;
+          `⚡ ضغط ذكي تلقائي${durLabel} (${AudioCompressor.formatBytes(file.size)}): هيتصغّر 4–6 أضعاف (MP3 24kbps) قبل الرفع لسرعة صاروخية.`;
+        notice.hidden = false;
+      } else if (file.size > AudioCompressor.SAFE_DECODE_LIMIT_BYTES || (durationSec && durationSec > AudioCompressor.SAFE_DECODE_MAX_SECONDS)) {
+        $("compressionBadgeText").textContent =
+          `⚡ تسجيل طويل${durLabel} (${AudioCompressor.formatBytes(file.size)}): رفع مقسّم سريع 4 MB مع مهلة وإعادة محاولة تلقائية + تفريغ بطلب واحد عبر Gemini Transcribe 1.`;
         notice.hidden = false;
       }
     });
@@ -355,30 +422,44 @@
     }
   });
 
-  // EXPORT / IMPORT LECTURE JSON
+  // EXPORT / IMPORT LECTURE JSON (supports both verbatim_notes and slide_fusion)
   $("exportJsonBtn").addEventListener("click", () => {
     if (!currentResult) return;
-    const payload = {
-      format: "mia-lecture-fusion-v5.0",
-      exportedAt: new Date().toISOString(),
-      lecture_title: currentResult.lecture_title || "المحاضرة",
-      summary_line: currentResult.summary_line || "",
-      missingSlides: currentResult.missingSlides || [],
-      fellBackToFlash: !!currentResult.fellBackToFlash,
-      slides: (currentResult.slides || []).map((s) => ({
-        slide_number: s.slide_number,
-        title: s.title || "",
-        timestamp_sec: s.timestamp_sec || 0,
-        timestamp_label: s.timestamp_label || "",
-        emphasis_level: s.emphasis_level || "none",
-        radar_flags: Array.isArray(s.radar_flags) ? s.radar_flags : [],
-        doctor_explanation: s.doctor_explanation || "",
-        raw_text: s.raw_text || "",
-        is_vision: !!s.is_vision,
-        vision_reason: s.vision_reason || null
-      })),
-      mcqs: Array.isArray(currentResult.mcqs) ? currentResult.mcqs : []
-    };
+    const isVerbatim = currentResult.mode === "verbatim_notes";
+    const payload = isVerbatim
+      ? {
+          format: "mia-lecture-fusion-v5.1",
+          mode: "verbatim_notes",
+          exportedAt: new Date().toISOString(),
+          lecture_title: currentResult.lecture_title || "المحاضرة",
+          fellBackToFlash: !!currentResult.fellBackToFlash,
+          sections: currentResult.sections || [],
+          mcqs: Array.isArray(currentResult.mcqs) ? currentResult.mcqs : []
+        }
+      : {
+          format: "mia-lecture-fusion-v5.1",
+          mode: "slide_fusion",
+          exportedAt: new Date().toISOString(),
+          lecture_title: currentResult.lecture_title || "المحاضرة",
+          summary_line: currentResult.summary_line || "",
+          missingSlides: currentResult.missingSlides || [],
+          fellBackToFlash: !!currentResult.fellBackToFlash,
+          slides: (currentResult.slides || []).map((s) => ({
+            slide_number: s.slide_number,
+            title: s.title || "",
+            skipped: !!s.skipped,
+            timestamp_sec: s.timestamp_sec || 0,
+            timestamp_label: s.timestamp_label || "",
+            emphasis_level: s.emphasis_level || "none",
+            radar_flags: Array.isArray(s.radar_flags) ? s.radar_flags : [],
+            doctor_explanation: s.doctor_explanation || "",
+            raw_text: s.raw_text || "",
+            is_vision: !!s.is_vision,
+            vision_reason: s.vision_reason || null
+          })),
+          mcqs: Array.isArray(currentResult.mcqs) ? currentResult.mcqs : []
+        };
+
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -386,7 +467,7 @@
       .replace(/[\\/:*?"<>|]/g, "_")
       .slice(0, 80);
     a.href = url;
-    a.download = `${safeName}_MIA_Fusion.json`;
+    a.download = `${safeName}_MIA_${isVerbatim ? "Notes" : "Fusion"}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -404,20 +485,33 @@
     try {
       const text = await file.text();
       const data = JSON.parse(text);
-      if (!data || !Array.isArray(data.slides) || !data.slides.length) {
-        throw new Error("ملف JSON غير صالح أو لا يحتوي على سلايدات مدمجة.");
-      }
       $("audioEl").pause();
       isDemo = false;
-      currentResult = {
-        lecture_title: data.lecture_title || file.name.replace(/\.json$/i, ""),
-        summary_line: data.summary_line || "",
-        slides: data.slides,
-        missingSlides: Array.isArray(data.missingSlides) ? data.missingSlides : [],
-        mcqs: Array.isArray(data.mcqs) ? data.mcqs : [],
-        fellBackToFlash: !!data.fellBackToFlash
-      };
-      renderResults(currentResult, false);
+
+      if (data && data.mode === "verbatim_notes" && Array.isArray(data.sections) && data.sections.length) {
+        currentResult = {
+          mode: "verbatim_notes",
+          lecture_title: data.lecture_title || file.name.replace(/\.json$/i, ""),
+          sections: data.sections,
+          mcqs: Array.isArray(data.mcqs) ? data.mcqs : [],
+          fellBackToFlash: !!data.fellBackToFlash
+        };
+        renderVerbatimResults(currentResult, false);
+      } else if (data && Array.isArray(data.slides) && data.slides.length) {
+        currentResult = {
+          mode: "slide_fusion",
+          lecture_title: data.lecture_title || file.name.replace(/\.json$/i, ""),
+          summary_line: data.summary_line || "",
+          slides: data.slides,
+          missingSlides: Array.isArray(data.missingSlides) ? data.missingSlides : [],
+          mcqs: Array.isArray(data.mcqs) ? data.mcqs : [],
+          fellBackToFlash: !!data.fellBackToFlash
+        };
+        renderResults(currentResult, false);
+      } else {
+        throw new Error("ملف JSON غير صالح أو فارغ.");
+      }
+
       const notice = $("restoredNotice");
       notice.textContent =
         `📂 تم فتح المحاضرة المحفوظة («${currentResult.lecture_title}»). لتشغيل أزرار التوقيت الصوتي، اضغط «🔊 ربط ملف الصوت» بالأعلى.`;
@@ -473,7 +567,7 @@
     const checks = [
       { key: kFree, el: sFree, provider: "google", emptyMsg: "اختياري إذا أدخلت المفتاح المدفوع" },
       { key: kPaid, el: sPaid, provider: "google", emptyMsg: "اختياري — للتبديل التلقائي والتوازي" },
-      { key: kOr, el: sOr, provider: "openrouter", emptyMsg: "اختياري — احتياطي وتوازي للدمج والأسئلة" }
+      { key: kOr, el: sOr, provider: "openrouter", emptyMsg: "اختياري — احتياطي وتوازي للتنسيق والدمج" }
     ];
 
     await Promise.all(checks.map(async ({ key, el, provider, emptyMsg }) => {
@@ -502,6 +596,24 @@
     li.className = state;
     const ic = li.querySelector(".step-ic");
     ic.textContent = state === "done" ? "✓" : state === "active" ? "●" : "○";
+  }
+
+  function configureStepLabels(mode, hasPdf, includeMcqs) {
+    if (mode === "verbatim_notes") {
+      $("stepPdfLabel").textContent = hasPdf
+        ? "استخراج المصطلحات الطبية تلقائياً من الـ PDF (اختياري)"
+        : "وضع الصوت فقط — بدون PDF (جاهز فوراً)";
+      $("stepFuseLabel").textContent = "تنسيق المحاضرة على لسان الدكتور بالتوازي الذكي (3 مفاتيح)";
+      $("stepMcqsLabel").textContent = includeMcqs
+        ? "توليد بنك أسئلة ليلة الامتحان (MCQs)"
+        : "تخطي الأسئلة (مغلق في وضع PDF النظيف)";
+    } else {
+      $("stepPdfLabel").textContent = "استخراج السلايدات + فحص الصور والرسومات الطبية (Vision)";
+      $("stepFuseLabel").textContent = "دمج السلايدات بالتوازي الذكي + رادار التريكات";
+      $("stepMcqsLabel").textContent = includeMcqs
+        ? "توليد بنك أسئلة ليلة الامتحان (MCQs)"
+        : "تخطي بنك الأسئلة";
+    }
   }
 
   function setProgress(pct, detail) {
@@ -538,12 +650,16 @@
   function handlePipelineError(err, signal) {
     if ((err && err.name === "AbortError") || (signal && signal.aborted)) {
       showStage("stageUpload");
-      if (savedState && savedState.transcript && !(savedState.mergedSlides || []).length) showResumeBanner();
+      if (savedState && savedState.transcript && !((savedState.mergedSlides || []).length || (savedState.sections || []).length)) {
+        showResumeBanner();
+      }
       return;
     }
     console.error(err);
     showStage("stageUpload");
-    if (savedState && savedState.transcript && !(savedState.mergedSlides || []).length) showResumeBanner();
+    if (savedState && savedState.transcript && !((savedState.mergedSlides || []).length || (savedState.sections || []).length)) {
+      showResumeBanner();
+    }
     showError(`حدث خطأ أثناء المعالجة: ${(err && err.message) || "خطأ غير معروف"}`);
   }
 
@@ -553,12 +669,103 @@
     updateStartBtn();
   }
 
-  // Steps 4–5, shared by a fresh run and by resuming from a saved transcript.
-  async function finishFromTranscript(slidesData, fullTranscript, router, signal, opts) {
-    const { resumed = false, hasRealAudio = true, fellBackToFlash = false } = opts || {};
+  // Finish pipeline from a ready transcript (supports BOTH verbatim_notes and slide_fusion)
+  async function finishFromTranscript(mode, lectureTitle, slidesData, fullTranscript, router, signal, opts) {
+    const {
+      resumed = false,
+      hasRealAudio = true,
+      fellBackToFlash = false,
+      filterChatter = true,
+      includeMcqs = false
+    } = opts || {};
     const fusionModel = settings.fusionModel || GeminiClient.FLASH_MODEL;
 
-    // Step 4: Batched Multimodal Fusion across all active tiers (Free -> Paid -> OpenRouter)
+    if (mode === "verbatim_notes") {
+      setStepState("fuse", "active");
+      setProgress(66, "جاري تنسيق المحاضرة على لسان الدكتور بالتوازي الذكي...");
+      const fmtResult = await GeminiClient.formatTranscriptVerbatimBatched(
+        fullTranscript,
+        { router, fusionModel, filterChatter, lectureName: lectureTitle },
+        (done, total, stats) => {
+          setProgress(66 + (done / total) * 24, `تنسيق الجزء ${done} من ${total}${formatTierStats(stats)}...`);
+        },
+        signal
+      );
+      throwIfAborted(signal);
+      const sections = fmtResult.sections || [];
+      setStepState("fuse", "done");
+
+      await persistPipeline({
+        mode: "verbatim_notes",
+        stage: "formatted",
+        lectureTitle,
+        sections,
+        fellBackToFlash,
+        mcqs: []
+      });
+
+      let mcqs = [];
+      let mcqError = "";
+      if (includeMcqs) {
+        setStepState("mcqs", "active");
+        setProgress(92, "جاري توليد بنك أسئلة ليلة الامتحان (MCQs)...");
+        try {
+          const mcqRes = await GeminiClient.generateMcqsFromVerbatim(lectureTitle, sections, { router, fusionModel }, signal);
+          mcqs = Array.isArray(mcqRes.mcqs) ? mcqRes.mcqs : [];
+        } catch (mcqErr) {
+          if (mcqErr && mcqErr.name === "AbortError") throw mcqErr;
+          mcqError = (mcqErr && mcqErr.message) || "خطأ غير معروف";
+        }
+      }
+      throwIfAborted(signal);
+      setStepState("mcqs", "done");
+      setProgress(100, "تم تجهيز PDF المذاكرة بنجاح!");
+
+      currentResult = {
+        mode: "verbatim_notes",
+        lecture_title: lectureTitle,
+        sections,
+        mcqs,
+        mcqError,
+        fellBackToFlash,
+        tierStats: { ...router.stats }
+      };
+
+      const savedOk = await persistPipeline({
+        mode: "verbatim_notes",
+        stage: "complete",
+        lectureTitle,
+        sections,
+        mcqs,
+        fellBackToFlash
+      });
+      if (savedOk) showError("");
+
+      throwIfAborted(signal);
+      $("restoreBanner").hidden = true;
+      const notice = $("restoredNotice");
+      const verbatimNoticeParts = [];
+      if (resumed) {
+        verbatimNoticeParts.push("♻️ تم الاستكمال من التفريغ المحفوظ من غير إعادة تفريغ. لتشغيل الصوت، اضغط «🔊 ربط ملف الصوت» بالأعلى.");
+      }
+      if (fellBackToFlash) {
+        verbatimNoticeParts.push("ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ تلقائياً عبر Gemini 3.8 Flash بنجاح — من غير توقيتات كلمة بكلمة.");
+      }
+      if (mcqError) {
+        verbatimNoticeParts.push("⚠️ الملخص اتعمل، لكن بنك الأسئلة فشل: " + mcqError);
+      }
+      if (verbatimNoticeParts.length) {
+        notice.textContent = verbatimNoticeParts.join("\n");
+        notice.hidden = false;
+      } else {
+        notice.hidden = true;
+      }
+      renderVerbatimResults(currentResult, hasRealAudio);
+      showStage("stageResults");
+      return;
+    }
+
+    // ---- Slide Fusion Mode ----
     setStepState("fuse", "active");
     setProgress(66, "جاري دمج السلايدات بالتوازي الذكي وبناء رادار التريكات...");
     const fusionResult = await GeminiClient.fuseLectureBatched(
@@ -577,6 +784,7 @@
     setStepState("fuse", "done");
 
     await persistPipeline({
+      mode: "slide_fusion",
       stage: "fusion",
       mergedSlides: mergedForStorage(mergedSlides),
       missingSlides,
@@ -585,23 +793,26 @@
       mcqs: []
     });
 
-    // Step 5: Dedicated MCQ Bank
-    setStepState("mcqs", "active");
-    setProgress(90, "جاري توليد بنك أسئلة ليلة الامتحان (High-Yield MCQs)...");
     let mcqResult = { summary_line: "", mcqs: [] };
     let mcqError = "";
-    try {
-      mcqResult = await GeminiClient.generateMcqs(slidesData.fileName, mergedSlides, { router, fusionModel }, signal);
-    } catch (mcqErr) {
-      if (mcqErr && mcqErr.name === "AbortError") throw mcqErr;
-      mcqError = (mcqErr && mcqErr.message) || "خطأ غير معروف";
+    if (includeMcqs) {
+      setStepState("mcqs", "active");
+      setProgress(90, "جاري توليد بنك أسئلة ليلة الامتحان (High-Yield MCQs)...");
+      try {
+        const activeSlides = mergedSlides.filter((s) => !s.skipped);
+        mcqResult = await GeminiClient.generateMcqs(lectureTitle, activeSlides.length ? activeSlides : mergedSlides, { router, fusionModel }, signal);
+      } catch (mcqErr) {
+        if (mcqErr && mcqErr.name === "AbortError") throw mcqErr;
+        mcqError = (mcqErr && mcqErr.message) || "خطأ غير معروف";
+      }
     }
     throwIfAborted(signal);
     setStepState("mcqs", "done");
     setProgress(100, "تم تجهيز المحاضرة بنجاح!");
 
     currentResult = {
-      lecture_title: slidesData.fileName,
+      mode: "slide_fusion",
+      lecture_title: lectureTitle,
       summary_line: mcqResult.summary_line || "",
       slides: mergedSlides,
       missingSlides,
@@ -612,6 +823,7 @@
     };
 
     const savedOk = await persistPipeline({
+      mode: "slide_fusion",
       stage: "complete",
       mergedSlides: mergedForStorage(mergedSlides),
       missingSlides,
@@ -624,22 +836,21 @@
     throwIfAborted(signal);
     $("restoreBanner").hidden = true;
     const notice = $("restoredNotice");
-    const noticeParts = [];
+    const fusionNoticeParts = [];
     if (resumed) {
-      noticeParts.push(
+      fusionNoticeParts.push(
         "♻️ تم الاستكمال من التفريغ المحفوظ من غير إعادة تفريغ. لتشغيل الصوت، اضغط «🔊 ربط ملف الصوت» بالأعلى." +
-        imagesOmittedNote() +
-        " لبدء محاضرة جديدة وحذف المحفوظ اضغط «محاضرة جديدة»."
+        imagesOmittedNote()
       );
     }
     if (fellBackToFlash) {
-      noticeParts.push("ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ تلقائياً عبر Gemini 3.8 Flash بنجاح — من غير توقيتات كلمة بكلمة.");
+      fusionNoticeParts.push("ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ تلقائياً عبر Gemini 3.8 Flash بنجاح — من غير توقيتات كلمة بكلمة.");
     }
     if (mcqError) {
-      noticeParts.push("⚠️ السلايدات اتعملت، لكن بنك الأسئلة فشل: " + mcqError);
+      fusionNoticeParts.push("⚠️ السلايدات اتعملت، لكن بنك الأسئلة فشل: " + mcqError);
     }
-    if (noticeParts.length) {
-      notice.textContent = noticeParts.join("\n");
+    if (fusionNoticeParts.length) {
+      notice.textContent = fusionNoticeParts.join("\n");
       notice.hidden = false;
     } else {
       notice.hidden = true;
@@ -656,26 +867,51 @@
       showError("يرجى إدخال مفتاح Google Gemini API واحد على الأقل (المجاني أو المدفوع) لتفريغ الصوت.");
       return;
     }
+    if (outputMode === "slide_fusion" && !pdfFile) {
+      showError("في وضع «دمج السلايدات» يرجى رفع ملف الـ PDF، أو اختر وضع «تفريغ منظّم على لسان الدكتور» للعمل بالصوت فقط.");
+      return;
+    }
+
+    const mode = outputMode;
+    const filterChatter = $("filterChatterCheck").checked;
+    const includeMcqs = $("includeMcqsCheck").checked;
     const router = GeminiClient.createTierRouter(getKeyConfig());
     const signal = beginProcessing();
+    configureStepLabels(mode, !!pdfFile, includeMcqs);
 
     try {
-      // Step 1: PDF + Auto Vision for scanned slides & embedded medical diagrams
+      let slidesData = null;
+      let autoVocab = "";
+      let lectureTitle = (audioFile && audioFile.name ? audioFile.name.replace(/\.[^.]+$/, "") : "محاضرة طبية");
+
+      // Step 1: Optional PDF extraction (text vocab in verbatim mode; full Vision in slide_fusion mode)
       setStepState("pdf", "active");
-      setProgress(4, "جاري فحص السلايدات والرسومات الطبية وتحويلها لـ Vision...");
-      const slidesData = await PdfParser.extractSlides(pdfFile, (i, total, vCount) => {
-        setProgress(4 + (i / total) * 14, `قراءة سلايد ${i} من ${total}${vCount ? ` (${vCount} سلايد Vision)` : ""}...`);
-      }, signal);
-      throwIfAborted(signal);
+      if (pdfFile) {
+        setProgress(4, mode === "verbatim_notes"
+          ? "جاري استخراج المصطلحات الطبية من الـ PDF لضبط الإملاء..."
+          : "جاري فحص السلايدات والرسومات الطبية وتحويلها لـ Vision...");
+        slidesData = await PdfParser.extractSlides(pdfFile, (i, total, vCount) => {
+          setProgress(4 + (i / total) * 14, `قراءة صفحة ${i} من ${total}${mode === "slide_fusion" && vCount ? ` (${vCount} Vision)` : ""}...`);
+        }, signal);
+        throwIfAborted(signal);
+        lectureTitle = slidesData.fileName || lectureTitle;
+        autoVocab = GeminiClient.extractMedicalVocabularyFromSlides(slidesData, 400);
+      } else {
+        setProgress(12, "وضع الصوت فقط — تخطي السلايدات والانتقال فوراً للصوت...");
+      }
       setStepState("pdf", "done");
 
       const stored = slidesForStorage(slidesData);
       await persistPipeline({
+        mode,
         stage: "slides",
-        lectureTitle: slidesData.fileName,
+        lectureTitle,
+        filterChatter,
+        includeMcqs,
         slidesData: stored.slidesData,
         imagesOmitted: stored.imagesOmitted,
         transcript: null,
+        sections: null,
         mergedSlides: null,
         missingSlides: [],
         fellBackToFlash: false,
@@ -683,9 +919,9 @@
         mcqs: []
       });
 
-      // Step 2: Zero-Crash Audio Preparation
+      // Step 2: Fast Audio Preparation
       setStepState("compress", "active");
-      setProgress(20, "جاري تجهيز الصوت بطريقة آمنة على الرامات...");
+      setProgress(20, "جاري تجهيز الصوت للرفع السريع...");
       const audioPack = await AudioCompressor.prepareAudio(audioFile, (pct, msg) => {
         setProgress(20 + (pct / 100) * 10, msg);
       }, signal);
@@ -694,12 +930,17 @@
 
       const tierNames = router.tiers.map((t) => t.label).join(" → ");
       const statsParts = [
-        `📄 ${slidesData.totalSlides} سلايد${slidesData.visionSlides ? ` (${slidesData.visionSlides} Vision)` : ""}`,
+        mode === "verbatim_notes"
+          ? (slidesData ? `📝 تفريغ منظّم + قاموس من ${slidesData.totalSlides} صفحة` : "📝 تفريغ منظّم (صوت فقط)")
+          : `📄 ${slidesData.totalSlides} سلايد${slidesData.visionSlides ? ` (${slidesData.visionSlides} Vision)` : ""}`,
         `🎙️ ${AudioCompressor.formatBytes(audioPack.processedSize)}${audioPack.durationSec ? ` (${AudioCompressor.formatTime(audioPack.durationSec)})` : ""}`,
         `🔑 ${tierNames}`
       ];
       $("procStats").textContent = statsParts.join(" · ");
       $("procStats").hidden = false;
+
+      // Merge user custom vocabulary + auto-extracted PDF medical vocabulary (up to 1000 terms)
+      const combinedVocab = [settings.customVocab, autoVocab].filter(Boolean).join(", ");
 
       // Step 3: Single-Request 8-Hour Transcription via Gemini Transcribe 1
       setStepState("transcribe", "active");
@@ -709,13 +950,14 @@
         {
           router,
           fusionModel: settings.fusionModel || GeminiClient.FLASH_MODEL,
-          customVocab: settings.customVocab
+          customVocab: combinedVocab
         },
         (info) => {
           if (info.phase === "upload") {
             const pct = info.uploadPct || 0;
             const upStr = `${AudioCompressor.formatBytes(info.uploadedBytes || 0)} / ${AudioCompressor.formatBytes(info.totalBytes || 0)}`;
-            setProgress(32 + (pct / 100) * 14, `رفع الصوت (${info.tierLabel}): ${pct}% (${upStr})...`);
+            const spdStr = info.speedBps > 0 ? ` · ${(info.speedBps / (1024 * 1024)).toFixed(1)} MB/s` : "";
+            setProgress(32 + (pct / 100) * 14, `رفع الصوت (${info.tierLabel}): ${pct}% (${upStr}${spdStr})...`);
           } else if (info.phase === "transcribe") {
             const sec = info.elapsedSec || 0;
             const pct = Math.min(63, 47 + Math.round(sec / 8));
@@ -733,9 +975,11 @@
 
       await persistPipeline({ stage: "transcript", transcript: fullTranscript, fellBackToFlash });
 
-      await finishFromTranscript(slidesData, fullTranscript, router, signal, {
+      await finishFromTranscript(mode, lectureTitle, slidesData, fullTranscript, router, signal, {
         hasRealAudio: true,
-        fellBackToFlash
+        fellBackToFlash,
+        filterChatter,
+        includeMcqs
       });
     } catch (err) {
       handlePipelineError(err, signal);
@@ -744,29 +988,36 @@
     }
   });
 
-  // Resume fusion from a saved transcript — can use ANY of the 3 tiers (including OpenRouter!)
+  // Resume from a saved transcript — supports BOTH modes!
   $("resumeSavedBtn").addEventListener("click", async () => {
-    if (isRunning || !savedState || !savedState.transcript || !savedState.slidesData) return;
+    if (isRunning || !savedState || !savedState.transcript) return;
     const { total } = getActiveTierCounts();
     if (!total) {
       openSettings();
       return;
     }
+    const mode = savedState.mode || (savedState.slidesData ? "slide_fusion" : "verbatim_notes");
+    const lectureTitle = savedState.lectureTitle || (savedState.slidesData && savedState.slidesData.fileName) || "المحاضرة";
     const router = GeminiClient.createTierRouter(getKeyConfig());
-    const slidesData = savedState.slidesData;
+    const slidesData = savedState.slidesData || null;
     const fullTranscript = savedState.transcript;
     const fellBackToFlash = !!savedState.fellBackToFlash;
+    const filterChatter = savedState.filterChatter !== false;
+    const includeMcqs = !!savedState.includeMcqs;
     const signal = beginProcessing();
+    configureStepLabels(mode, !!slidesData, includeMcqs);
     ["pdf", "compress", "transcribe"].forEach((s) => setStepState(s, "done"));
     $("procStats").textContent =
-      `♻️ استكمال من تفريغ محفوظ · 📄 ${slidesData.totalSlides || (slidesData.slides || []).length} سلايد · 🔑 ${router.tiers.map((t) => t.label).join(" → ")}`;
+      `♻️ استكمال من تفريغ محفوظ · 🔑 ${router.tiers.map((t) => t.label).join(" → ")}`;
     $("procStats").hidden = false;
-    setProgress(64, "استكمال الدمج من التفريغ المحفوظ...");
+    setProgress(64, "استكمال المعالجة من التفريغ المحفوظ...");
     try {
-      await finishFromTranscript(slidesData, fullTranscript, router, signal, {
+      await finishFromTranscript(mode, lectureTitle, slidesData, fullTranscript, router, signal, {
         resumed: true,
         hasRealAudio: false,
-        fellBackToFlash
+        fellBackToFlash,
+        filterChatter,
+        includeMcqs
       });
     } catch (err) {
       handlePipelineError(err, signal);
@@ -795,7 +1046,7 @@
     $("audioEl").pause();
     isDemo = true;
     $("restoredNotice").hidden = true;
-    currentResult = window.DemoLecture;
+    currentResult = { ...window.DemoLecture, mode: "slide_fusion" };
     renderResults(currentResult, false);
     showStage("stageResults");
   });
@@ -813,17 +1064,113 @@
     return escapeHtml(text).replace(/\*\*([^*]+)\*\*/g, '<span class="en-term">$1</span>');
   }
 
+  function formatVerbatimText(text) {
+    return escapeHtml(text).replace(/\*\*([^*]+)\*\*/g, '<strong class="v-term">$1</strong>');
+  }
+
   function safeInt(value, fallback) {
     const n = parseInt(value, 10);
     return Number.isFinite(n) ? n : fallback;
   }
 
+  // ---- v5.1 Verbatim Organized Study Document Renderer (Exact Clean PDF Match) ----
+  function renderVerbatimResults(data, hasRealAudio) {
+    document.body.classList.add("mode-verbatim");
+    document.body.classList.remove("print-include-orig");
+    $("printOrigCheck").checked = false;
+    $("printOrigWrap").hidden = true;
+
+    const sections = data.sections || [];
+    $("resTitle").textContent = data.lecture_title || "تفريغ المحاضرة المنظّم";
+    $("resMeta").textContent =
+      `📝 ${sections.length} قسم منظّم على لسان الدكتور` +
+      ((data.mcqs && data.mcqs.length) ? ` · ${data.mcqs.length} سؤال امتحان` : "") +
+      formatTierStats(data.tierStats) +
+      (data.mcqError ? " · ⚠️ بنك الأسئلة فشل" : "");
+
+    $("radarSummary").hidden = true;
+    $("filterPills").hidden = true;
+    $("slidesFeed").hidden = true;
+    $("verbatimFeed").hidden = false;
+    $("audioDock").hidden = !hasRealAudio;
+    $("reattachAudioBtn").hidden = hasRealAudio || isDemo;
+    $("searchInput").value = "";
+
+    renderVerbatimFeed();
+    renderMcqs(data.mcqs || [], data.mcqError || "");
+    $("mcqSection").hidden = !(data.mcqs && data.mcqs.length);
+  }
+
+  function renderVerbatimFeed() {
+    if (!currentResult || currentResult.mode !== "verbatim_notes") return;
+    const feed = $("verbatimFeed");
+    const q = $("searchInput").value.trim().toLowerCase();
+    const sections = currentResult.sections || [];
+
+    const filtered = sections.filter((sec) => {
+      if (!q) return true;
+      const bodyText = (sec.blocks || [])
+        .map((b) => b.type === "p" ? b.text : (b.items || []).join(" "))
+        .join(" ");
+      return `${sec.title || ""} ${bodyText}`.toLowerCase().includes(q);
+    });
+
+    if (!filtered.length) {
+      feed.innerHTML = `<div class="empty-state">لا توجد فقرات مطابقة لبحثك.</div>`;
+      return;
+    }
+
+    const sectionsHtml = filtered.map((sec, idx) => {
+      const tsHtml = sec.timestamp_label
+        ? `<button type="button" class="v-ts" data-seek="${Math.max(0, Number(sec.timestamp_sec) || 0)}">▶ ${escapeHtml(sec.timestamp_label)}</button>`
+        : "";
+
+      const blocksHtml = (sec.blocks || []).map((b) => {
+        if (b.type === "ul" && Array.isArray(b.items) && b.items.length) {
+          return `<ul>${b.items.map((it) => `<li>${formatVerbatimText(it)}</li>`).join("")}</ul>`;
+        }
+        if (b.type === "ol" && Array.isArray(b.items) && b.items.length) {
+          return `<ol>${b.items.map((it) => `<li>${formatVerbatimText(it)}</li>`).join("")}</ol>`;
+        }
+        if (b.text) {
+          return `<p>${formatVerbatimText(b.text)}</p>`;
+        }
+        return "";
+      }).join("");
+
+      const divider = idx < filtered.length - 1 ? `<hr class="v-divider" />` : "";
+      return `
+        <section class="v-section">
+          <div class="v-heading-bar">
+            <h3 class="v-heading-title">${escapeHtml(sec.title || `القسم ${idx + 1}`)}</h3>
+            ${tsHtml}
+          </div>
+          <div class="v-body">${blocksHtml}</div>
+        </section>
+        ${divider}`;
+    }).join("");
+
+    feed.innerHTML = `<article class="verbatim-doc">${sectionsHtml}</article>`;
+  }
+
+  // ---- Slide Fusion Renderer ----
   function renderResults(data, hasRealAudio) {
-    const slides = data.slides || [];
-    slides.forEach((s, i) => {
+    document.body.classList.remove("mode-verbatim");
+    $("printOrigCheck").checked = false;
+    document.body.classList.remove("print-include-orig");
+    $("printOrigWrap").hidden = false;
+    $("filterPills").hidden = false;
+    $("verbatimFeed").hidden = true;
+    $("slidesFeed").hidden = false;
+
+    const allSlides = data.slides || [];
+    allSlides.forEach((s, i) => {
       s.slide_number = safeInt(s.slide_number, i + 1);
       s.timestamp_sec = Math.max(0, Number(s.timestamp_sec) || 0);
     });
+    const skippedCount = allSlides.filter((s) => s.skipped).length;
+    const slides = allSlides.filter((s) => !s.skipped);
+
     (data.mcqs || []).forEach((m) => {
       const optCount = Array.isArray(m.options) ? m.options.length : 0;
       m.answer_index = Math.min(Math.max(safeInt(m.answer_index, 0), 0), Math.max(optCount - 1, 0));
@@ -833,7 +1180,9 @@
     $("resTitle").textContent = data.lecture_title || "المحاضرة المدمجة";
     const missing = (data.missingSlides || []).map((n) => safeInt(n, 0)).filter(Boolean);
     $("resMeta").textContent =
-      `${slides.length} سلايد · ${redSlides.length} سلايد على رادار التريكات · ${(data.mcqs || []).length} سؤال امتحان` +
+      `${slides.length} سلايد مشروح` +
+      (skippedCount ? ` (تم استبعاد ${skippedCount} صفحة مراجع/غير مشروحة)` : "") +
+      ` · ${redSlides.length} سلايد على رادار التريكات · ${(data.mcqs || []).length} سؤال امتحان` +
       formatTierStats(data.tierStats) +
       (missing.length ? ` · ⚠️ تعذر دمج السلايدات: ${missing.join("، ")}` : "") +
       (data.mcqError ? " · ⚠️ بنك الأسئلة فشل" : "");
@@ -858,11 +1207,11 @@
     });
 
     renderSlidesFeed();
-    renderMcqs(data.mcqs || []);
+    renderMcqs(data.mcqs || [], data.mcqError || "");
   }
 
   function renderSlidesFeed() {
-    if (!currentResult) return;
+    if (!currentResult || currentResult.mode === "verbatim_notes") return;
     const feed = $("slidesFeed");
     const mcqSec = $("mcqSection");
 
@@ -874,12 +1223,12 @@
     }
 
     feed.hidden = false;
-    const hasRed = (currentResult.slides || []).some(
+    const slides = (currentResult.slides || []).filter((s) => !s.skipped);
+    const hasRed = slides.some(
       (s) => s.emphasis_level === "high" || (s.radar_flags && s.radar_flags.length)
     );
     $("radarSummary").hidden = !hasRed;
     const q = $("searchInput").value.trim().toLowerCase();
-    const slides = currentResult.slides || [];
 
     const filtered = slides.filter((s) => {
       const flags = s.radar_flags || [];
@@ -954,9 +1303,15 @@
       .join("");
   }
 
-  function renderMcqs(mcqs) {
+  function renderMcqs(mcqs, mcqError) {
     mcqState = { answered: 0, correct: 0 };
-    $("mcqScore").textContent = `0 / ${mcqs.length}`;
+    $("mcqScore").textContent = mcqs.length ? `0 / ${mcqs.length}` : (mcqError ? "فشل" : "0 / 0");
+    $("mcqScore").style.background = mcqError && !mcqs.length ? "#FEF2F2" : "";
+    $("mcqScore").style.color = mcqError && !mcqs.length ? "#991B1B" : "";
+    if (!mcqs.length && mcqError) {
+      $("mcqList").innerHTML = `<div class="empty-state">⚠️ بنك الأسئلة مااتعملش: ${escapeHtml(mcqError)}</div>`;
+      return;
+    }
     $("mcqList").innerHTML = mcqs
       .map((m, idx) => {
         const ansIdx = safeInt(m.answer_index, 0);
@@ -981,7 +1336,14 @@
     renderSlidesFeed();
   });
 
-  $("searchInput").addEventListener("input", renderSlidesFeed);
+  $("searchInput").addEventListener("input", () => {
+    if (currentResult && currentResult.mode === "verbatim_notes") renderVerbatimFeed();
+    else renderSlidesFeed();
+  });
+
+  $("printOrigCheck").addEventListener("change", (e) => {
+    document.body.classList.toggle("print-include-orig", e.target.checked);
+  });
 
   $("radarChips").addEventListener("click", (e) => {
     const chip = e.target.closest(".radar-chip");
@@ -995,14 +1357,22 @@
     if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
-  $("slidesFeed").addEventListener("click", (e) => {
-    const btn = e.target.closest(".ts-btn");
-    if (!btn) return;
+  function seekAudio(sec) {
     if (isDemo) return;
     const audioEl = $("audioEl");
     if (!audioEl.src || $("audioDock").hidden) return;
-    audioEl.currentTime = Number(btn.dataset.seek || 0);
+    audioEl.currentTime = Number(sec || 0);
     audioEl.play().catch(() => {});
+  }
+
+  $("slidesFeed").addEventListener("click", (e) => {
+    const btn = e.target.closest(".ts-btn");
+    if (btn) seekAudio(btn.dataset.seek);
+  });
+
+  $("verbatimFeed").addEventListener("click", (e) => {
+    const btn = e.target.closest(".v-ts");
+    if (btn) seekAudio(btn.dataset.seek);
   });
 
   $("mcqList").addEventListener("click", (e) => {
@@ -1027,6 +1397,7 @@
   let autoOpenedDetails = [];
   window.addEventListener("beforeprint", () => {
     autoOpenedDetails = [];
+    if (!document.body.classList.contains("print-include-orig")) return;
     document.querySelectorAll(".orig-details").forEach((d) => {
       if (!d.open) {
         d.open = true;
@@ -1045,6 +1416,7 @@
     $("audioEl").pause();
     $("audioDock").hidden = true;
     $("reattachAudioBtn").hidden = true;
+    document.body.classList.remove("mode-verbatim", "print-include-orig");
     isDemo = false;
     currentResult = null;
     await clearSavedState();
@@ -1084,6 +1456,59 @@
     $("audioSpeedBtn").textContent = `${speeds[speedIdx]}x`;
   });
 
+  // ---- Transcript download (saved IndexedDB transcript -> .txt) ----
+  function transcriptFileName(title) {
+    const base = String(title || (savedState && savedState.lectureTitle) || "lecture")
+      .replace(/\.[^.]+$/, "")
+      .replace(/[\\/:*?"<>|]+/g, "-")
+      .trim();
+    return (base || "lecture") + "-transcript.txt";
+  }
+
+  function setTranscriptButtonVisible(visible) {
+    const btn = $("transcriptTxtBtn");
+    const sep = $("transcriptTxtSep");
+    if (btn) btn.hidden = !visible;
+    if (sep) sep.hidden = !visible;
+  }
+
+  async function refreshTranscriptButton() {
+    let state = savedState;
+    if (!state) {
+      try { state = await window.LectureStore.load(); } catch (_) { state = null; }
+    }
+    const has = !!(state && typeof state.transcript === "string" && state.transcript.trim());
+    setTranscriptButtonVisible(has);
+    return has;
+  }
+
+  $("transcriptTxtBtn").addEventListener("click", async () => {
+    let state = null;
+    try {
+      state = await window.LectureStore.load();
+    } catch (err) {
+      showError("تعذر قراءة الحفظ المحلي على المتصفح ده: " + ((err && err.message) || "خطأ غير معروف"));
+      return;
+    }
+    const transcript = state && typeof state.transcript === "string" ? state.transcript.trim() : "";
+    if (!transcript) {
+      setTranscriptButtonVisible(false);
+      showError("مفيش تفريغ محفوظ على الجهاز ده. التفريغ بيتحفظ في المتصفح اللي عملت عليه التشغيل بس.");
+      return;
+    }
+    const blob = new Blob([transcript], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = transcriptFileName(state.lectureTitle);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  });
+
+  setOutputMode("verbatim_notes");
   updateKeyStatusUI();
   restoreSavedState();
+  refreshTranscriptButton();
 })();
