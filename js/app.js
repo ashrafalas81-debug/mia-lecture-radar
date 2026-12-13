@@ -792,7 +792,7 @@
         notice.textContent = "♻️ تم الاستكمال من التفريغ المحفوظ من غير إعادة تفريغ. لتشغيل الصوت، اضغط «🔊 ربط ملف الصوت» بالأعلى.";
         notice.hidden = false;
       } else if (fellBackToFlash) {
-        notice.textContent = "ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ والتنسيق مباشرة في خطوة واحدة عبر Gemini 3.5 Flash-Lite السريع بنجاح.";
+        notice.textContent = "ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ والتنسيق مباشرة في خطوة واحدة عبر Gemini 3.5 Flash-Lite السريع بنجاح. · سبب التحويل: " + ((window.GeminiClient && GeminiClient.getLastTranscribe1Error && GeminiClient.getLastTranscribe1Error()) || "غير مسجل");
         notice.hidden = false;
       } else if (mcqWarning) {
         notice.textContent = `⚠️ تم تجهيز التفريغ بنجاح، لكن تعذر توليد بنك الأسئلة (MCQs): ${mcqWarning}`;
@@ -888,7 +888,7 @@
       notice.hidden = false;
     } else if (fellBackToFlash) {
       notice.textContent =
-        "ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ والتنسيق مباشرة في خطوة واحدة عبر Gemini 3.5 Flash-Lite السريع بنجاح.";
+        "ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ والتنسيق مباشرة في خطوة واحدة عبر Gemini 3.5 Flash-Lite السريع بنجاح. · سبب التحويل: " + ((window.GeminiClient && GeminiClient.getLastTranscribe1Error && GeminiClient.getLastTranscribe1Error()) || "غير مسجل");
       notice.hidden = false;
     } else if (mcqWarning) {
       notice.textContent = `⚠️ تم دمج السلايدات بنجاح، لكن تعذر توليد بنك الأسئلة (MCQs): ${mcqWarning}`;
