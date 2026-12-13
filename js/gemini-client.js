@@ -18,6 +18,9 @@
 window.GeminiClient = (() => {
   const GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com";
   const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+  // NOTE: do NOT send this as an "Api-Revision" request header. A custom header forces a
+  // CORS preflight that Google's endpoint rejects, which made every browser call fail with
+  // "TypeError: Failed to fetch" and silently push every run onto the Flash-Lite fallback.
   const INTERACTIONS_API_REVISION = "2026-05-20";
 
   const TRANSCRIBE_MODEL = "gemini-transcribe-1";
@@ -598,8 +601,7 @@ Return ONLY valid JSON:
       await fetch(`${GOOGLE_BASE_URL}/v1beta/interactions/${encodeURIComponent(interactionId)}/cancel`, {
         method: "POST",
         headers: {
-          "x-goog-api-key": apiKey,
-          "Api-Revision": INTERACTIONS_API_REVISION
+          "x-goog-api-key": apiKey
         }
       });
     } catch (_) {}
@@ -654,8 +656,7 @@ Return ONLY valid JSON:
       signal,
       headers: {
         "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-        "Api-Revision": INTERACTIONS_API_REVISION
+        "x-goog-api-key": apiKey
       },
       body: JSON.stringify(body)
     });
@@ -688,8 +689,7 @@ Return ONLY valid JSON:
           const pollRes = await fetch(`${GOOGLE_BASE_URL}/v1beta/interactions/${encodeURIComponent(interactionId)}`, {
             signal,
             headers: {
-              "x-goog-api-key": apiKey,
-              "Api-Revision": INTERACTIONS_API_REVISION
+              "x-goog-api-key": apiKey
             }
           });
           if (pollRes.ok) {
