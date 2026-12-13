@@ -9,7 +9,7 @@
  *    - True 8 MB chunked resumable upload to Gemini Files API (zero RAM, survives 100+ MB files).
  * 2. Fusion & MCQs: Upgraded off deprecated `gemini-2.5-flash` to `gemini-3.8-flash` (with
  *    `gemini-3.5-flash-lite` economical option) and OpenRouter `google/gemini-3.8-flash`.
- *    - Zero `thinkingBudget` anywhere: uses `thinkingLevel` (`LOW` / `MINIMAL`) with clean HTTP 400 recovery.
+ *    - Zero `thinkingBudget` anywhere: uses `thinkingLevel` (`low` / `minimal`) with clean HTTP 400 recovery.
  * 3. Smart 3-Tier Priority Router:
  *    - Strict priority: Tier 1 (Google Free) -> Tier 2 (Google Paid) -> Tier 3 (OpenRouter).
  *    - Automatic cooldown tracking on 429/503/402 so busy/exhausted tiers are bypassed immediately.
@@ -27,7 +27,7 @@ window.GeminiClient = (() => {
   const OPENROUTER_LITE_MODEL = "google/gemini-3.5-flash";
 
   const SLIDES_PER_BATCH = 10;
-  const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB resumable upload chunk (Google spec multiple)
+  const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB chunks: faster progress & resilient on mobile networks // 8 MB resumable upload chunk (Google spec multiple)
   const BACKGROUND_THRESHOLD_SEC = 300;       // > 5 min -> background: true + polling
   const BACKGROUND_THRESHOLD_BYTES = 8 * 1024 * 1024;
 
@@ -71,7 +71,39 @@ STRICT RULES:
 - Return an entry for EVERY slide_number in this batch, in exact order.
 - Reserve "emphasis_level": "high" ONLY for slides that genuinely have exam alerts, repeated emphasis, critical comparisons, or important doctor explanations NOT written on the slide. Do NOT mark every slide red.
 - If a slide has an attached image, read the text/diagrams/radiology visuals directly from the image. Never invent content not in the slide or transcript.
-- Set "timestamp_sec"/"timestamp_label" strictly from the exact [MM:SS] / [HH:MM:SS] timestamps present in the provided transcript.`;
+- Set "timestamp_sec"/"timestamp_label" strictly from the exact [MM:SS] / [HH:MM:SS] timestamps present in the provided transcript.
+- If a slide is purely a References / Bibliography list OR belongs to a chapter the lecturer explicitly stated is NOT covered in this lecture, set "skipped": true so it is cleanly excluded from the study PDF.`;
+
+  const VERBATIM_FORMAT_SYSTEM = `You are an expert Bilingual Medical Lecture Editor preparing clean, publication-grade Egyptian Arabic + English study notes directly in the lecturer's OWN VOICE (على لسان الدكتور/الدكتورة بالمللي).
+
+CRITICAL RULES — FOLLOW STRICTLY:
+1. FIRST-PERSON VERBATIM VOICE (على لسان المحاضر):
+   - Preserve the lecturer's actual spoken Egyptian Arabic / Arabic phrasing, examples, clinical analogies, and flow in FIRST PERSON ("أول حاجة هنتكلم عليها...", "أنا بشرح إن...", "بنعمل فيها...", "عندي أول حاجة...").
+   - NEVER rewrite in third person! NEVER write "شرحت الدكتورة...", "نبهت الدكتورة...", or "السلايد بتوضح..." — write directly as the lecturer speaking!
+   - NEVER summarize away or compress scientific explanations, numbers, clinical examples, or mechanisms. Keep 100% of the educational content intact, just cleaned up from stutters/umms and arranged into readable paragraphs and lists.
+2. BILINGUAL MEDICAL TERMS:
+   - Keep EVERY medical, anatomical, pathological, device, and clinical term strictly in English wrapped in **Term** (e.g., **Exudate Amount**, **Wound healing**, **Microfluidic Eyecare System**, **HVPC**).
+3. CLEAN ORGANIZATION:
+   - Group the transcript into logical topic sections with clear bilingual Arabic + English section titles (e.g., "تعريف كمية إفرازات الجرح (Exudate Amount)" or "طرق التقييم (Assessment of Wound Exudate)").
+   - Use "p" blocks for flowing explanation paragraphs (2–4 sentences each, easy to scan).
+   - Use "ol" blocks when the lecturer enumerates numbered points/steps/reasons.
+   - Use "ul" blocks for bulleted lists, classifications, or Q&A exchanges (e.g., "**الدكتورة:** ...").
+   - Set "timestamp_sec" and "timestamp_label" on each section from the exact [MM:SS] / [HH:MM:SS] timestamp where that topic starts in the provided transcript segment.
+4. RETURN ONLY VALID JSON matching this exact schema:
+{
+  "sections": [
+    {
+      "title": "عنوان عربي واضح (English Medical Title)",
+      "timestamp_sec": 0,
+      "timestamp_label": "00:00",
+      "blocks": [
+        { "type": "p", "text": "فقرة شرح مباشرة على لسان المحاضر مع **English Terms**..." },
+        { "type": "ol", "items": ["النقطة الأولى مع **Term**.", "النقطة الثانية..."] },
+        { "type": "ul", "items": ["نقطة فرعية مع **Term**."] }
+      ]
+    }
+  ]
+}`;
 
   const MCQ_SYSTEM = `You are a Senior Medical Exam Writer.
 Based strictly on the provided fused lecture summary and Doctor's Emphasis Radar points, generate 8 high-yield clinical Multiple Choice Questions (MCQs).
@@ -354,17 +386,27 @@ Return ONLY valid JSON:
 
       let chunkRes = null;
       let chunkErr = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
+      const chunkStartMs = Date.now();
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const chunkCtrl = new AbortController();
+        const onParentAbort = () => chunkCtrl.abort();
+        if (signal) {
+          if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+          signal.addEventListener("abort", onParentAbort, { once: true });
+        }
+        const chunkTimer = setTimeout(() => chunkCtrl.abort(), 60000); // 60s per-chunk stall guard
         try {
           chunkRes = await fetch(uploadUrl, {
             method: "POST",
-            signal,
+            signal: chunkCtrl.signal,
             headers: {
               "X-Goog-Upload-Offset": String(offset),
               "X-Goog-Upload-Command": command
             },
             body: slice
           });
+          clearTimeout(chunkTimer);
+          if (signal) signal.removeEventListener("abort", onParentAbort);
           if (chunkRes.ok) {
             chunkErr = null;
             break;
@@ -372,26 +414,30 @@ Return ONLY valid JSON:
           const errText = await chunkRes.text().catch(() => "");
           chunkErr = new Error(`Files API upload failed (${chunkRes.status}): ${errText}`);
           chunkErr.status = chunkRes.status;
-          if (chunkRes.status === 429 || chunkRes.status >= 500) {
-            if (attempt < 2) {
-              await sleep(retryAfterMs(chunkRes, 2500 * (attempt + 1)), signal);
+          if (chunkRes.status === 429 || chunkRes.status >= 500 || chunkRes.status === 408) {
+            if (attempt < 3) {
+              await sleep(retryAfterMs(chunkRes, 2000 * (attempt + 1)), signal);
               continue;
             }
           }
           break;
         } catch (err) {
+          clearTimeout(chunkTimer);
+          if (signal) signal.removeEventListener("abort", onParentAbort);
           if (isAbortError(err, signal)) throw err;
-          chunkErr = new Error("انقطع الاتصال أثناء رفع الملف الصوتي.");
-          if (attempt < 2) {
-            await sleep(2500 * (attempt + 1), signal);
+          chunkErr = new Error("انقطع أو تباطأ الاتصال أثناء رفع جزء من الملف الصوتي — جاري إعادة المحاولة.");
+          if (attempt < 3) {
+            await sleep(2000 * (attempt + 1), signal);
             continue;
           }
         }
       }
       if (chunkErr) throw chunkErr;
 
+      const chunkSec = Math.max(0.05, (Date.now() - chunkStartMs) / 1000);
+      const speedBps = (end - offset) / chunkSec;
       offset = end;
-      if (onUploadProgress) onUploadProgress(offset, blob.size);
+      if (onUploadProgress) onUploadProgress(offset, blob.size, speedBps);
       if (isLast) finalRes = chunkRes;
     }
 
@@ -596,14 +642,15 @@ Return ONLY valid JSON:
           "mia_lecture_audio",
           tier.key,
           signal,
-          (uploadedBytes, totalBytes) => {
+          (uploadedBytes, totalBytes, speedBps) => {
             if (onProgress) {
               onProgress({
                 phase: "upload",
                 tierLabel: tier.label,
                 uploadPct: Math.round((uploadedBytes / Math.max(1, totalBytes)) * 100),
                 uploadedBytes,
-                totalBytes
+                totalBytes,
+                speedBps: speedBps || 0
               });
             }
           }
@@ -1308,6 +1355,188 @@ Return ONLY valid JSON:
     throw lastError || new Error("فشل توليد بنك الأسئلة.");
   }
 
+  /**
+   * Auto-extract up to 400 unique English medical terms & multi-word phrases from an optional PDF
+   * to feed into gemini-transcribe-1's custom_vocabulary (dramatically improves bilingual spelling).
+   */
+  function extractMedicalVocabularyFromSlides(slidesData, maxTerms = 400) {
+    if (!slidesData || !Array.isArray(slidesData.slides)) return "";
+    const stop = new Set([
+      "The","And","For","With","That","This","From","Into","Over","Under","After","Before","Between",
+      "Chapter","Section","Table","Figure","Slide","Page","Note","Key","Point","Study","Studies",
+      "Results","Conclusions","Author","Year","Patient","Patients","Treatment","Therapy","Clinical",
+      "Medical","Effect","Effects","Using","Used","More","Most","Some","Many","Also","However",
+      "Although","Because","When","Where","While","Which","Their","There","These","Those","Other"
+    ]);
+    const freq = new Map();
+    for (const s of slidesData.slides) {
+      const txt = String(s.raw_text || s.text || "");
+      // Match capitalized English medical terms or acronyms (e.g., HVPC, LFUS, Microdeformation, Brachial Plexus)
+      const matches = txt.match(/\b(?:[A-Z]{2,8}|[A-Z][a-z]{3,}(?:[-\s][A-Z]?[a-z]{3,}){0,2})\b/g) || [];
+      for (const raw of matches) {
+        const term = raw.trim().replace(/\s+/g, " ");
+        if (term.length < 3 || term.length > 42 || stop.has(term)) continue;
+        freq.set(term, (freq.get(term) || 0) + 1);
+      }
+    }
+    return [...freq.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, maxTerms)
+      .map(([t]) => t)
+      .join(", ");
+  }
+
+  /**
+   * Split a long verbatim transcript into ~4,800-char segments at paragraph boundaries
+   * so 3 parallel workers (Free + Paid + OpenRouter) can format a 2-hour lecture in ~20 seconds.
+   */
+  function splitTranscriptForVerbatim(fullTranscript, targetChars = 4800) {
+    const clean = String(fullTranscript || "").trim();
+    if (!clean) return [];
+    const paras = clean.split(/\n\s*\n+/);
+    const chunks = [];
+    let buf = "";
+    for (const para of paras) {
+      if (buf && buf.length + para.length + 2 > targetChars) {
+        chunks.push(buf.trim());
+        buf = para;
+      } else {
+        buf += (buf ? "\n\n" : "") + para;
+      }
+    }
+    if (buf.trim()) chunks.push(buf.trim());
+    return chunks;
+  }
+
+  /**
+   * Format raw verbatim transcript into clean, first-person organized lecture notes
+   * (exact style of MIA structured study PDFs) using 3-tier parallel workers.
+   */
+  async function formatTranscriptVerbatimBatched(fullTranscript, options, onProgress, signal) {
+    const router = options.router || createTierRouter(options.keyConfig);
+    const fusionModel = options.fusionModel || FLASH_MODEL;
+    const openRouterModel = fusionModel === FLASH_LITE_MODEL ? OPENROUTER_LITE_MODEL : OPENROUTER_FLASH_MODEL;
+    const filterChatter = options.filterChatter !== false;
+    const lectureName = options.lectureName || "محاضرة طبية";
+
+    const chunks = splitTranscriptForVerbatim(fullTranscript, 4800);
+    if (!chunks.length) {
+      throw new Error("التفريغ الصوتي فارغ — لم يتم العثور على كلام للتنسيق.");
+    }
+
+    const results = new Array(chunks.length).fill(null);
+    const concurrency = Math.min(3, Math.max(1, router.tiers.length), chunks.length);
+    let completed = 0;
+    let nextIdx = 0;
+
+    const chatterRule = filterChatter
+      ? "Skip pure off-topic Zoom/classroom logistics (like 'الشاشة ظاهرة؟', 'افتح المايك', attendance roll call), while keeping 100% of the scientific, clinical, and exam content verbatim in first person."
+      : "Keep ALL parts of the lecture including discussions and Q&A verbatim in first person, formatted cleanly.";
+
+    async function formatOneChunk(chunkText, idx) {
+      const userPrompt = `LECTURE: ${lectureName} (Part ${idx + 1} of ${chunks.length})
+CHATTER POLICY: ${chatterRule}
+
+RAW VERBATIM TRANSCRIPT SEGMENT:
+${chunkText}
+
+Organize this exact segment into clean first-person study sections (على لسان المحاضر بدون اختصار ولا صيغة غائب) and return ONLY valid JSON.`;
+
+      let lastErr = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const { text } = await generateSmartRouted(
+            router,
+            idx + attempt,
+            {
+              systemText: VERBATIM_FORMAT_SYSTEM,
+              userParts: [{ text: userPrompt }],
+              googleModel: fusionModel,
+              openRouterModel,
+              maxOutputTokens: 16384,
+              expectJson: true
+            },
+            signal
+          );
+          const parsed = parseJsonSafely(text);
+          if (parsed && Array.isArray(parsed.sections) && parsed.sections.length) {
+            return parsed.sections;
+          }
+        } catch (err) {
+          if (isAbortError(err, signal)) throw err;
+          lastErr = err;
+        }
+      }
+      // Graceful fallback: never lose a segment — preserve raw paragraphs cleanly!
+      const fallbackParas = chunkText.split(/\n\s*\n+/).map((t) => ({ type: "p", text: t.trim() })).filter((b) => b.text);
+      return [{
+        title: `الجزء ${idx + 1}`,
+        timestamp_sec: 0,
+        timestamp_label: "",
+        blocks: fallbackParas,
+        _fallbackError: lastErr ? lastErr.message : ""
+      }];
+    }
+
+    async function worker() {
+      while (nextIdx < chunks.length) {
+        const idx = nextIdx++;
+        results[idx] = await formatOneChunk(chunks[idx], idx);
+        completed++;
+        if (onProgress) onProgress(completed, chunks.length, router.stats);
+      }
+    }
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    const allSections = results.flat().filter(Boolean);
+    return {
+      mode: "verbatim_notes",
+      lectureTitle: lectureName,
+      sections: allSections,
+      tierStats: { ...router.stats }
+    };
+  }
+
+  async function generateMcqsFromVerbatim(lectureName, sections, options, signal) {
+    const router = options.router || createTierRouter(options.keyConfig);
+    const fusionModel = options.fusionModel || FLASH_MODEL;
+    const openRouterModel = fusionModel === FLASH_LITE_MODEL ? OPENROUTER_LITE_MODEL : OPENROUTER_FLASH_MODEL;
+
+    let compact = "";
+    for (const sec of sections || []) {
+      const body = (sec.blocks || [])
+        .map((b) => b.type === "p" ? b.text : (b.items || []).join(" | "))
+        .join("\n");
+      const entry = `## ${sec.title || ""}\n${body}`;
+      if (compact.length + entry.length + 2 > 110000) break;
+      compact += (compact ? "\n\n" : "") + entry;
+    }
+
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const { text } = await generateSmartRouted(
+          router,
+          attempt,
+          {
+            systemText: MCQ_SYSTEM,
+            userParts: [{ text: `LECTURE: ${lectureName}\n\nORGANIZED LECTURE NOTES:\n${compact}\n\nGenerate the JSON now.` }],
+            googleModel: fusionModel,
+            openRouterModel,
+            maxOutputTokens: 16384,
+            expectJson: true
+          },
+          signal
+        );
+        return parseJsonSafely(text);
+      } catch (err) {
+        if (isAbortError(err, signal)) throw err;
+        lastError = err;
+      }
+    }
+    throw lastError || new Error("فشل توليد بنك الأسئلة.");
+  }
+
   return {
     FLASH_MODEL,
     FLASH_LITE_MODEL,
@@ -1317,6 +1546,10 @@ Return ONLY valid JSON:
     transcribeLectureAudio,
     fuseLectureBatched,
     generateMcqs,
+    generateMcqsFromVerbatim,
+    formatTranscriptVerbatimBatched,
+    extractMedicalVocabularyFromSlides,
+    splitTranscriptForVerbatim,
     sliceTranscriptForBatch,
     parseTranscribeInteractionResponse,
     buildMcqContext
