@@ -1,5 +1,5 @@
 /**
- * MIA Lecture Fusion v5.2 — Main UI Controller
+ * MIA Lecture Fusion v5.4 — Main UI Controller
  * Default: Verbatim First-Person Organized Study PDF (Audio-Only or Audio + Optional PDF)
  * Optional: Slide Fusion + Exam-Night Radar (PDF + Audio)
  * Engine: Gemini Transcribe 1 + Smart 3-Tier Parallel Router (Free -> Paid -> OpenRouter)
@@ -30,7 +30,7 @@
           googleFreeKey: saved.googleFreeKey || "",
           googlePaidKey: saved.googlePaidKey || "",
           openRouterKey: saved.openRouterKey || "",
-          fusionModel: saved.fusionModel || GeminiClient.FLASH_MODEL,
+          fusionModel: saved.fusionModel || GeminiClient.DEFAULT_MODEL,
           customVocab: saved.customVocab || ""
         };
       }
@@ -39,7 +39,7 @@
         googleFreeKey: legacy.apiKey1 || "",
         googlePaidKey: legacy.apiKey2 || "",
         openRouterKey: "",
-        fusionModel: GeminiClient.FLASH_MODEL,
+        fusionModel: GeminiClient.DEFAULT_MODEL,
         customVocab: legacy.customVocab || ""
       };
     } catch {
@@ -47,7 +47,7 @@
         googleFreeKey: "",
         googlePaidKey: "",
         openRouterKey: "",
-        fusionModel: GeminiClient.FLASH_MODEL,
+        fusionModel: GeminiClient.DEFAULT_MODEL,
         customVocab: ""
       };
     }
@@ -57,7 +57,7 @@
     settings.googleFreeKey = $("apiKeyFree").value.trim();
     settings.googlePaidKey = $("apiKeyPaid").value.trim();
     settings.openRouterKey = $("apiKeyOpenRouter").value.trim();
-    settings.fusionModel = $("fusionModel").value || GeminiClient.FLASH_MODEL;
+    settings.fusionModel = $("fusionModel").value || GeminiClient.DEFAULT_MODEL;
     settings.customVocab = $("customVocab").value.trim();
     localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
     updateKeyStatusUI();
@@ -142,11 +142,37 @@
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  let lastAudioDurationSec = null;
+  function updateCostEstimate(durationSec) {
+    if (durationSec !== undefined) lastAudioDurationSec = durationSec;
+    const box = $("costEstimateNotice");
+    if (!audioFile) {
+      box.hidden = true;
+      return;
+    }
+    const { hasFree } = getActiveTierCounts();
+    const est = GeminiClient.estimateRunCost({
+      durationSec: lastAudioDurationSec,
+      audioSizeBytes: audioFile.size,
+      pdfPages: pdfFile ? 30 : 0,
+      mode: outputMode,
+      model: settings.fusionModel || GeminiClient.DEFAULT_MODEL,
+      hasFreeKey: hasFree
+    });
+    const priceLabel = est.freeTierCovered
+      ? `$0.00 على Google Free (ولو اتحوّل للمدفوع ~$${est.paidEstUsd.toFixed(3)})`
+      : `~$${est.paidEstUsd.toFixed(3)} تقريباً`;
+    $("costEstimateText").textContent =
+      `💰 التقدير المبدئي: ~${est.estMinutes} دقيقة · ~${est.estTokensK}K توكن · التكلفة: ${priceLabel}`;
+    box.hidden = false;
+  }
+
   function updateStartBtn() {
     const ready = outputMode === "verbatim_notes" ? !!audioFile : !!(pdfFile && audioFile);
     $("startBtn").disabled = isRunning || !ready;
     $("demoBtn").disabled = isRunning;
     $("importJsonBtn").disabled = isRunning;
+    updateCostEstimate();
   }
 
   function throwIfAborted(signal) {
@@ -380,6 +406,7 @@
           `⚡ تسجيل طويل${durLabel} (${AudioCompressor.formatBytes(file.size)}): رفع مقسّم 8 MB مع مهلة وإعادة محاولة تلقائية + تفريغ بطلب واحد عبر Gemini Transcribe 1.`;
         notice.hidden = false;
       }
+      updateCostEstimate(durationSec);
     });
 
     showError("");
@@ -434,7 +461,7 @@
     const isVerbatim = currentResult.mode === "verbatim_notes";
     const payload = isVerbatim
       ? {
-          format: "mia-lecture-fusion-v5.2",
+          format: "mia-lecture-fusion-v5.4",
           mode: "verbatim_notes",
           exportedAt: new Date().toISOString(),
           lecture_title: currentResult.lecture_title || "المحاضرة",
@@ -443,7 +470,7 @@
           mcqs: Array.isArray(currentResult.mcqs) ? currentResult.mcqs : []
         }
       : {
-          format: "mia-lecture-fusion-v5.2",
+          format: "mia-lecture-fusion-v5.4",
           mode: "slide_fusion",
           exportedAt: new Date().toISOString(),
           lecture_title: currentResult.lecture_title || "المحاضرة",
@@ -534,7 +561,7 @@
     $("apiKeyFree").value = settings.googleFreeKey;
     $("apiKeyPaid").value = settings.googlePaidKey;
     $("apiKeyOpenRouter").value = settings.openRouterKey;
-    $("fusionModel").value = settings.fusionModel || GeminiClient.FLASH_MODEL;
+    $("fusionModel").value = settings.fusionModel || GeminiClient.DEFAULT_MODEL;
     $("customVocab").value = settings.customVocab;
     $("statusKeyFree").textContent = "";
     $("statusKeyPaid").textContent = "";
@@ -682,24 +709,32 @@
       hasRealAudio = true,
       fellBackToFlash = false,
       filterChatter = true,
-      includeMcqs = false
+      includeMcqs = false,
+      preformattedSections = null
     } = opts || {};
-    const fusionModel = settings.fusionModel || GeminiClient.FLASH_MODEL;
+    const fusionModel = settings.fusionModel || GeminiClient.DEFAULT_MODEL;
 
     if (mode === "verbatim_notes") {
-      setStepState("fuse", "active");
-      setProgress(66, "جاري تنسيق المحاضرة على لسان الدكتور بالتوازي الذكي...");
-      const fmtResult = await GeminiClient.formatTranscriptVerbatimBatched(
-        fullTranscript,
-        { router, fusionModel, filterChatter, lectureName: lectureTitle },
-        (done, total, stats) => {
-          setProgress(66 + (done / total) * 24, `تنسيق الجزء ${done} من ${total}${formatTierStats(stats)}...`);
-        },
-        signal
-      );
-      throwIfAborted(signal);
-      const sections = fmtResult.sections || [];
-      setStepState("fuse", "done");
+      let sections;
+      if (Array.isArray(preformattedSections) && preformattedSections.length) {
+        sections = preformattedSections;
+        setStepState("fuse", "done");
+        setProgress(90, "⚡ تم التنسيق مباشرة في مرحلة واحدة (Single-Pass)!");
+      } else {
+        setStepState("fuse", "active");
+        setProgress(66, "جاري تنسيق المحاضرة على لسان الدكتور بالتوازي الذكي...");
+        const fmtResult = await GeminiClient.formatTranscriptVerbatimBatched(
+          fullTranscript,
+          { router, fusionModel, filterChatter, lectureName: lectureTitle },
+          (done, total, stats) => {
+            setProgress(66 + (done / total) * 24, `تنسيق الجزء ${done} من ${total}${formatTierStats(stats)}...`);
+          },
+          signal
+        );
+        throwIfAborted(signal);
+        sections = fmtResult.sections || [];
+        setStepState("fuse", "done");
+      }
 
       await persistPipeline({
         mode: "verbatim_notes",
@@ -711,16 +746,18 @@
       });
 
       let mcqs = [];
-      let mcqError = "";
+      let mcqWarning = "";
       if (includeMcqs) {
         setStepState("mcqs", "active");
         setProgress(92, "جاري توليد بنك أسئلة ليلة الامتحان (MCQs)...");
         try {
           const mcqRes = await GeminiClient.generateMcqsFromVerbatim(lectureTitle, sections, { router, fusionModel }, signal);
           mcqs = Array.isArray(mcqRes.mcqs) ? mcqRes.mcqs : [];
+          if (!mcqs.length) mcqWarning = "تعذر استخراج أسئلة MCQ من النص.";
         } catch (mcqErr) {
           if (mcqErr && mcqErr.name === "AbortError") throw mcqErr;
-          mcqError = (mcqErr && mcqErr.message) || "خطأ غير معروف";
+          console.warn("MCQ step warning:", mcqErr);
+          mcqWarning = (mcqErr && mcqErr.message) || "خطأ غير متوقع أثناء توليد الأسئلة";
         }
       }
       throwIfAborted(signal);
@@ -732,9 +769,10 @@
         lecture_title: lectureTitle,
         sections,
         mcqs,
-        mcqError,
         fellBackToFlash,
-        tierStats: { ...router.stats }
+        tierStats: { ...router.stats },
+        actualCost: GeminiClient.computeActualCostSummary(router.usage, fusionModel),
+        mcqWarning
       };
 
       const savedOk = await persistPipeline({
@@ -750,12 +788,14 @@
       throwIfAborted(signal);
       $("restoreBanner").hidden = true;
       const notice = $("restoredNotice");
-      const verbatimNoticeParts = [];
-      if (resumed) verbatimNoticeParts.push("♻️ تم الاستكمال من التفريغ المحفوظ من غير إعادة تفريغ. لتشغيل الصوت، اضغط «🔊 ربط ملف الصوت» بالأعلى.");
-      if (fellBackToFlash) verbatimNoticeParts.push("ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ تلقائياً عبر Gemini 3.8 Flash بنجاح — من غير توقيتات كلمة بكلمة.");
-      if (mcqError) verbatimNoticeParts.push("⚠️ الملخص اتعمل، لكن بنك الأسئلة فشل: " + mcqError);
-      if (verbatimNoticeParts.length) {
-        notice.textContent = verbatimNoticeParts.join("\n");
+      if (resumed) {
+        notice.textContent = "♻️ تم الاستكمال من التفريغ المحفوظ من غير إعادة تفريغ. لتشغيل الصوت، اضغط «🔊 ربط ملف الصوت» بالأعلى.";
+        notice.hidden = false;
+      } else if (fellBackToFlash) {
+        notice.textContent = "ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ والتنسيق مباشرة في خطوة واحدة عبر Gemini 3.5 Flash-Lite السريع بنجاح.";
+        notice.hidden = false;
+      } else if (mcqWarning) {
+        notice.textContent = `⚠️ تم تجهيز التفريغ بنجاح، لكن تعذر توليد بنك الأسئلة (MCQs): ${mcqWarning}`;
         notice.hidden = false;
       } else {
         notice.hidden = true;
@@ -794,16 +834,20 @@
     });
 
     let mcqResult = { summary_line: "", mcqs: [] };
-    let mcqError = "";
+    let mcqWarning = "";
     if (includeMcqs) {
       setStepState("mcqs", "active");
       setProgress(90, "جاري توليد بنك أسئلة ليلة الامتحان (High-Yield MCQs)...");
       try {
         const activeSlides = mergedSlides.filter((s) => !s.skipped);
         mcqResult = await GeminiClient.generateMcqs(lectureTitle, activeSlides.length ? activeSlides : mergedSlides, { router, fusionModel }, signal);
+        if (!Array.isArray(mcqResult.mcqs) || !mcqResult.mcqs.length) {
+          mcqWarning = "تعذر استخراج أسئلة MCQ من المحاضرة.";
+        }
       } catch (mcqErr) {
         if (mcqErr && mcqErr.name === "AbortError") throw mcqErr;
-        mcqError = (mcqErr && mcqErr.message) || "خطأ غير معروف";
+        console.warn("MCQ step warning:", mcqErr);
+        mcqWarning = (mcqErr && mcqErr.message) || "خطأ غير متوقع أثناء توليد الأسئلة";
       }
     }
     throwIfAborted(signal);
@@ -817,9 +861,10 @@
       slides: mergedSlides,
       missingSlides,
       mcqs: Array.isArray(mcqResult.mcqs) ? mcqResult.mcqs : [],
-      mcqError,
       fellBackToFlash,
-      tierStats: { ...router.stats }
+      tierStats: { ...router.stats },
+      actualCost: GeminiClient.computeActualCostSummary(router.usage, fusionModel),
+      mcqWarning
     };
 
     const savedOk = await persistPipeline({
@@ -836,17 +881,17 @@
     throwIfAborted(signal);
     $("restoreBanner").hidden = true;
     const notice = $("restoredNotice");
-    const fusionNoticeParts = [];
     if (resumed) {
-      fusionNoticeParts.push(
+      notice.textContent =
         "♻️ تم الاستكمال من التفريغ المحفوظ من غير إعادة تفريغ. لتشغيل الصوت، اضغط «🔊 ربط ملف الصوت» بالأعلى." +
-        imagesOmittedNote()
-      );
-    }
-    if (fellBackToFlash) fusionNoticeParts.push("ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ تلقائياً عبر Gemini 3.8 Flash بنجاح — من غير توقيتات كلمة بكلمة.");
-    if (mcqError) fusionNoticeParts.push("⚠️ السلايدات اتعملت، لكن بنك الأسئلة فشل: " + mcqError);
-    if (fusionNoticeParts.length) {
-      notice.textContent = fusionNoticeParts.join("\n");
+        imagesOmittedNote();
+      notice.hidden = false;
+    } else if (fellBackToFlash) {
+      notice.textContent =
+        "ℹ️ ملاحظة: تعذر استخدام Gemini Transcribe 1 مؤقتاً، فتم التفريغ والتنسيق مباشرة في خطوة واحدة عبر Gemini 3.5 Flash-Lite السريع بنجاح.";
+      notice.hidden = false;
+    } else if (mcqWarning) {
+      notice.textContent = `⚠️ تم دمج السلايدات بنجاح، لكن تعذر توليد بنك الأسئلة (MCQs): ${mcqWarning}`;
       notice.hidden = false;
     } else {
       notice.hidden = true;
@@ -888,7 +933,7 @@
           : "جاري فحص السلايدات والرسومات الطبية وتحويلها لـ Vision...");
         slidesData = await PdfParser.extractSlides(pdfFile, (i, total, vCount) => {
           setProgress(4 + (i / total) * 14, `قراءة صفحة ${i} من ${total}${mode === "slide_fusion" && vCount ? ` (${vCount} Vision)` : ""}...`);
-        }, signal);
+        }, signal, { textOnly: mode === "verbatim_notes" });
         throwIfAborted(signal);
         lectureTitle = slidesData.fileName || lectureTitle;
         autoVocab = GeminiClient.extractMedicalVocabularyFromSlides(slidesData, 400);
@@ -946,8 +991,10 @@
         audioPack,
         {
           router,
-          fusionModel: settings.fusionModel || GeminiClient.FLASH_MODEL,
-          customVocab: combinedVocab
+          fusionModel: settings.fusionModel || GeminiClient.DEFAULT_MODEL,
+          customVocab: combinedVocab,
+          directVerbatimOnFallback: mode === "verbatim_notes",
+          filterChatter
         },
         (info) => {
           if (info.multiPart) {
@@ -960,9 +1007,11 @@
               const pct = info.uploadPct || 0;
               const spdStr = info.speedBps > 0 ? ` · ${(info.speedBps / (1024 * 1024)).toFixed(1)} MB/s` : "";
               setProgress(Math.min(63, basePct + (pct / 100) * (16 / tot)), `✂️ ${done}/${tot} مكتمل · رفع جزء ${info.partIndex} (${info.tierLabel}): ${pct}%${spdStr}...`);
+            } else if (info.phase === "retry") {
+              setProgress(Math.min(63, basePct + (18 / tot)), `↻ إعادة محاولة جزء ${info.partIndex} (${info.attempt}/3) بعد ${info.waitSec}ث — ${info.reason || "انقطاع"}...`);
             } else if (info.phase === "transcribe") {
               const sec = info.elapsedSec || 0;
-              setProgress(Math.min(63, basePct + (18 / tot)), `✂️ ${done}/${tot} مكتمل · تفريغ جزء ${info.partIndex} [${info.tierLabel}]${sec ? ` — ${sec}ث` : ""}...`);
+              setProgress(Math.min(63, basePct + (18 / tot)), `✂️ ${done}/${tot} مكتمل · ${info.singlePass ? "تفريغ وتنسيق مباشر" : "تفريغ"} جزء ${info.partIndex} [${info.tierLabel}]${sec ? ` — ${sec}ث` : ""}...`);
             }
             return;
           }
@@ -992,7 +1041,8 @@
         hasRealAudio: true,
         fellBackToFlash,
         filterChatter,
-        includeMcqs
+        includeMcqs,
+        preformattedSections: transcribeRes.preformattedSections || null
       });
     } catch (err) {
       handlePipelineError(err, signal);
@@ -1086,7 +1136,7 @@
     return Number.isFinite(n) ? n : fallback;
   }
 
-  // ---- v5.2 Verbatim Organized Study Document Renderer (Exact Clean PDF Match) ----
+  // ---- v5.4 Verbatim Organized Study Document Renderer (Exact Clean PDF Match) ----
   function renderVerbatimResults(data, hasRealAudio) {
     document.body.classList.add("mode-verbatim");
     document.body.classList.remove("print-include-orig");
@@ -1095,11 +1145,13 @@
 
     const sections = data.sections || [];
     $("resTitle").textContent = data.lecture_title || "تفريغ المحاضرة المنظّم";
+    const costStr = data.actualCost && data.actualCost.totalTokensK
+      ? ` · 💰 ${data.actualCost.totalTokensK}K توكن ($${data.actualCost.paidUsd.toFixed(3)})`
+      : "";
     $("resMeta").textContent =
       `📝 ${sections.length} قسم منظّم على لسان الدكتور` +
       ((data.mcqs && data.mcqs.length) ? ` · ${data.mcqs.length} سؤال امتحان` : "") +
-      formatTierStats(data.tierStats) +
-      (data.mcqError ? " · ⚠️ بنك الأسئلة فشل" : "");
+      formatTierStats(data.tierStats) + costStr;
 
     $("radarSummary").hidden = true;
     $("filterPills").hidden = true;
@@ -1110,8 +1162,8 @@
     $("searchInput").value = "";
 
     renderVerbatimFeed();
-    renderMcqs(data.mcqs || [], data.mcqError || "");
-    $("mcqSection").hidden = !(data.mcqs && data.mcqs.length);
+    renderMcqs(data.mcqs || [], data.mcqWarning || "");
+    $("mcqSection").hidden = !(data.mcqs && data.mcqs.length) && !data.mcqWarning;
   }
 
   function renderVerbatimFeed() {
@@ -1197,8 +1249,8 @@
       (skippedCount ? ` (تم استبعاد ${skippedCount} صفحة مراجع/غير مشروحة)` : "") +
       ` · ${redSlides.length} سلايد على رادار التريكات · ${(data.mcqs || []).length} سؤال امتحان` +
       formatTierStats(data.tierStats) +
-      (missing.length ? ` · ⚠️ تعذر دمج السلايدات: ${missing.join("، ")}` : "") +
-      (data.mcqError ? " · ⚠️ بنك الأسئلة فشل" : "");
+      (data.actualCost && data.actualCost.totalTokensK ? ` · 💰 ${data.actualCost.totalTokensK}K توكن ($${data.actualCost.paidUsd.toFixed(3)})` : "") +
+      (missing.length ? ` · ⚠️ تعذر دمج السلايدات: ${missing.join("، ")}` : "");
 
     const radarSummary = $("radarSummary");
     const radarChips = $("radarChips");
@@ -1220,7 +1272,7 @@
     });
 
     renderSlidesFeed();
-    renderMcqs(data.mcqs || [], data.mcqError || "");
+    renderMcqs(data.mcqs || [], data.mcqWarning || "");
   }
 
   function renderSlidesFeed() {
@@ -1316,12 +1368,64 @@
       .join("");
   }
 
+  // ---- Transcript download (saved IndexedDB transcript -> .txt) ----
+  function transcriptFileName(title) {
+    const base = String(title || (savedState && savedState.lectureTitle) || "lecture")
+      .replace(/\.[^.]+$/, "")
+      .replace(/[\\/:*?"<>|]+/g, "-")
+      .trim();
+    return (base || "lecture") + "-transcript.txt";
+  }
+
+  function setTranscriptButtonVisible(visible) {
+    const btn = $("transcriptTxtBtn");
+    const sep = $("transcriptTxtSep");
+    if (btn) btn.hidden = !visible;
+    if (sep) sep.hidden = !visible;
+  }
+
+  async function refreshTranscriptButton() {
+    let state = savedState;
+    if (!state) {
+      try { state = await window.LectureStore.load(); } catch (_) { state = null; }
+    }
+    const has = !!(state && typeof state.transcript === "string" && state.transcript.trim());
+    setTranscriptButtonVisible(has);
+    return has;
+  }
+
+  $("transcriptTxtBtn").addEventListener("click", async () => {
+    let state = null;
+    try {
+      state = await window.LectureStore.load();
+    } catch (err) {
+      showError("تعذر قراءة الحفظ المحلي على المتصفح ده: " + ((err && err.message) || "خطأ غير معروف"));
+      return;
+    }
+    const transcript = state && typeof state.transcript === "string" ? state.transcript.trim() : "";
+    if (!transcript) {
+      setTranscriptButtonVisible(false);
+      showError("مفيش تفريغ محفوظ على الجهاز ده. التفريغ بيتحفظ في المتصفح اللي عملت عليه التشغيل بس.");
+      return;
+    }
+    const blob = new Blob([transcript], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = transcriptFileName(state.lectureTitle);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  });
+
   function renderMcqs(mcqs, mcqError) {
     mcqState = { answered: 0, correct: 0 };
-    $("mcqScore").textContent = mcqs.length ? `0 / ${mcqs.length}` : (mcqError ? "فشل" : "0 / 0");
-    $("mcqScore").style.background = (mcqError && !mcqs.length) ? "#FEF2F2" : "";
-    $("mcqScore").style.color = (mcqError && !mcqs.length) ? "#991B1B" : "";
-    if (!mcqs.length && mcqError) {
+    const mcqFailed = !!mcqError && !mcqs.length;
+    $("mcqScore").textContent = mcqs.length ? `0 / ${mcqs.length}` : (mcqFailed ? "فشل" : "0 / 0");
+    $("mcqScore").style.background = mcqFailed ? "#FEF2F2" : "";
+    $("mcqScore").style.color = mcqFailed ? "#991B1B" : "";
+    if (mcqFailed) {
       $("mcqList").innerHTML = `<div class="empty-state">⚠️ بنك الأسئلة مااتعملش: ${escapeHtml(mcqError)}</div>`;
       return;
     }
@@ -1467,57 +1571,6 @@
     speedIdx = (speedIdx + 1) % speeds.length;
     audioEl.playbackRate = speeds[speedIdx];
     $("audioSpeedBtn").textContent = `${speeds[speedIdx]}x`;
-  });
-
-  // ---- Transcript download (saved IndexedDB transcript -> .txt) ----
-  function transcriptFileName(title) {
-    const base = String(title || (savedState && savedState.lectureTitle) || "lecture")
-      .replace(/\.[^.]+$/, "")
-      .replace(/[\\/:*?"<>|]+/g, "-")
-      .trim();
-    return (base || "lecture") + "-transcript.txt";
-  }
-
-  function setTranscriptButtonVisible(visible) {
-    const btn = $("transcriptTxtBtn");
-    const sep = $("transcriptTxtSep");
-    if (btn) btn.hidden = !visible;
-    if (sep) sep.hidden = !visible;
-  }
-
-  async function refreshTranscriptButton() {
-    let state = savedState;
-    if (!state) {
-      try { state = await window.LectureStore.load(); } catch (_) { state = null; }
-    }
-    const has = !!(state && typeof state.transcript === "string" && state.transcript.trim());
-    setTranscriptButtonVisible(has);
-    return has;
-  }
-
-  $("transcriptTxtBtn").addEventListener("click", async () => {
-    let state = null;
-    try {
-      state = await window.LectureStore.load();
-    } catch (err) {
-      showError("تعذر قراءة الحفظ المحلي على المتصفح ده: " + ((err && err.message) || "خطأ غير معروف"));
-      return;
-    }
-    const transcript = state && typeof state.transcript === "string" ? state.transcript.trim() : "";
-    if (!transcript) {
-      setTranscriptButtonVisible(false);
-      showError("مفيش تفريغ محفوظ على الجهاز ده. التفريغ بيتحفظ في المتصفح اللي عملت عليه التشغيل بس.");
-      return;
-    }
-    const blob = new Blob([transcript], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = transcriptFileName(state.lectureTitle);
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
   });
 
   setOutputMode("verbatim_notes");
